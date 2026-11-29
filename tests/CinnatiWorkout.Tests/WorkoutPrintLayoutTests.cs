@@ -37,7 +37,7 @@ public sealed class WorkoutPrintLayoutTests : IDisposable
     static Sheet ReadPrepared(string path)
     {
         var sheet = OdsSheetReader.Read(path)[0];
-        WorkoutPrintLayout.Prepare(sheet, WorkoutPrintLayout.IsApplied(path));
+        WorkoutPrintLayout.Prepare(sheet, WorkoutPrintLayout.AppliedStretch(path));
         return sheet;
     }
 
@@ -70,9 +70,10 @@ public sealed class WorkoutPrintLayoutTests : IDisposable
         var rawScheda = Find(raw, "SCHEDA A");
         Assert.Equal(expected.GetCell(scheda.Row, scheda.Col)!.Format.FontSize, raw.GetCell(rawScheda.Row, rawScheda.Col)!.Format.FontSize, 1);
 
-        // Nota su grigio chiaro.
+        // Nota allineata a sinistra e senza sfondo.
         var note = Find(raw, "Bere molta acqua");
-        Assert.Equal(SheetRenderer.NoteBackground, raw.GetCell(note.Row, note.Col)!.Format.Background);
+        Assert.True(raw.GetCell(note.Row, note.Col)!.Format.Background is not { A: > 0 });
+        Assert.Equal(HAlign.Left, raw.GetCell(note.Row, note.Col)!.Format.HAlign);
 
         // Impostazioni di pagina della stampa: margini 1 cm, scala fissa, niente intestazione/piè di pagina, 2 schede per foglio.
         var styles = Part(_path, "styles.xml");

@@ -93,6 +93,63 @@ public sealed class WorkoutSavedFileTests : IDisposable
         });
     }
 
+    // --- colonna NOTE ----------------------------------------------------------------------
+
+    [Fact]
+    public void NoteColumn_IsRemoved_AndItsSpaceGoesToEsercizio()
+    {
+        var before = OdsSheetReader.Read(_path)[0];
+        Assert.Contains(before.Cells, c => c.Value.Text.Trim() == "NOTE");
+        var (er, ec) = Find(before, "ESERCIZIO");
+        var esercizioBefore = before.MergeAt(er, ec)!.Value;
+
+        var plan = WorkoutPlan.Load(_path);
+        Assert.All(plan.Blocks, b => Assert.DoesNotContain(b.Headers, h => h.StartsWith("NOTE", StringComparison.OrdinalIgnoreCase)));
+        Assert.Equal("ESERCIZIO", plan.Blocks[0].Headers[0]);
+        Assert.Equal("REC", plan.Blocks[0].Headers[1]);
+
+        // In stampa sparisce anche prima di risalvare il file.
+        var printed = WorkoutPlan.ReadForPrint(_path);
+        Assert.DoesNotContain(printed.Cells, c => c.Value.Text.Trim() == "NOTE");
+
+        plan.Save();
+        var after = OdsSheetReader.Read(_path)[0];
+        Assert.DoesNotContain(after.Cells, c => c.Value.Text.Trim() == "NOTE");
+        var (ar, ac) = Find(after, "ESERCIZIO");
+        var esercizioAfter = after.MergeAt(ar, ac)!.Value;
+        Assert.Equal(esercizioBefore.Col2 + 1, esercizioAfter.Col2);
+        var squat = Find(after, "SQUAT");
+        Assert.Equal(esercizioAfter.Col2, after.MergeAt(squat.Row, squat.Col)!.Value.Col2);
+
+        // Riaprendo il file salvato le colonne restano quelle (niente NOTE, REC subito dopo ESERCIZIO).
+        var reopened = WorkoutPlan.Load(_path);
+        Assert.Equal(plan.Blocks[0].Headers, reopened.Blocks[0].Headers);
+        Assert.Equal(plan.Blocks[0].Rows.Count, reopened.Blocks[0].Rows.Count);
+    }
+
+    [Fact]
+    public void NoteColumnContent_IsDiscarded()
+    {
+        // Testo nella colonna NOTE (colonna D) della riga di PLANK.
+        PatchContent(_path, content =>
+        {
+            var row = content.Descendants(Table + "table-row").First(r => r.Value.Contains("PLANK"));
+            var note = row.Elements().Where(e => e.Name == Table + "table-cell" || e.Name == Table + "covered-table-cell").ElementAt(2);
+            note.SetAttributeValue(Office + "value-type", "string");
+            note.Add(new XElement(Text + "p", "Contrarre addome"));
+        });
+        Assert.Contains(OdsSheetReader.Read(_path)[0].Cells, c => c.Value.Text.Contains("Contrarre addome"));
+
+        var plan = WorkoutPlan.Load(_path);
+        Assert.DoesNotContain(plan.Blocks.SelectMany(b => b.Rows).SelectMany(r => Enumerable.Range(0, r.Count).Select(i => r[i])),
+            v => v.Contains("Contrarre addome"));
+        Assert.DoesNotContain(WorkoutPlan.ReadForPrint(_path).Cells, c => c.Value.Text.Contains("Contrarre addome"));
+
+        plan.Save();
+        Assert.DoesNotContain(OdsSheetReader.Read(_path)[0].Cells, c => c.Value.Text.Contains("Contrarre addome"));
+        Assert.DoesNotContain("Contrarre addome", Part(_path, "content.xml").ToString());
+    }
+
     // --- colori ----------------------------------------------------------------------------
 
     [Fact]
@@ -109,9 +166,11 @@ public sealed class WorkoutSavedFileTests : IDisposable
 
         var after = OdsSheetReader.Read(_path)[0];
         Assert.Equal(System.Windows.Media.Colors.Black, Cell(after, "PERSONAL TRAINER").Format.Foreground);
-        Assert.Equal(SheetRenderer.NoteBackground, Cell(after, "Nota rosa").Format.Background);
-        // Le altre celle colorate (intestazioni rosse delle tabelle) restano come sono.
-        Assert.Equal(Cell(before, "ESERCIZIO").Format.Foreground, Cell(after, "ESERCIZIO").Format.Foreground);
+        Assert.True(Cell(after, "Nota rosa").Format.Background is not { A: > 0 });
+        Assert.Equal(HAlign.Left, Cell(after, "Nota rosa").Format.HAlign);
+        // Anche le intestazioni delle tabelle (rosse nel modello) diventano nere.
+        Assert.NotEqual(System.Windows.Media.Colors.Black, Cell(before, "ESERCIZIO").Format.Foreground);
+        Assert.Equal(System.Windows.Media.Colors.Black, Cell(after, "ESERCIZIO").Format.Foreground);
     }
 
     [Fact]
@@ -126,7 +185,8 @@ public sealed class WorkoutSavedFileTests : IDisposable
 
         var sheet = OdsSheetReader.Read(_path)[0];
         var note = Cell(sheet, "Riscaldamento 10 minuti");
-        Assert.Equal(SheetRenderer.NoteBackground, note.Format.Background);
+        Assert.True(note.Format.Background is not { A: > 0 });
+        Assert.Equal(HAlign.Left, note.Format.HAlign);
         Assert.Equal(Units.FromPt(11) * 1.25, note.Format.FontSize, 1);
 
         // Salvando ancora non cresce più.
@@ -175,7 +235,9 @@ public sealed class WorkoutSavedFileTests : IDisposable
     [Fact]
     public void Saving_KeepsEveryText()
     {
-        var before = Texts(OdsSheetReader.Read(_path)[0]);
+        // Tutti i testi del file tranne la colonna NOTE, che al salvataggio si toglie.
+        var before = Texts(WorkoutPlan.ReadForPrint(_path));
+        Assert.Equal(Texts(OdsSheetReader.Read(_path)[0]).Count(t => t != "NOTE"), before.Count);
         WorkoutPlan.Load(_path).Save();
         Assert.Equal(before, Texts(OdsSheetReader.Read(_path)[0]));
     }
@@ -240,7 +302,7 @@ public sealed class WorkoutSavedFileTests : IDisposable
         WorkoutPlan.Load(_path).Save();
 
         var printed = OdsSheetReader.Read(_path)[0];
-        WorkoutPrintLayout.Prepare(printed, applied: true);
+        WorkoutPrintLayout.Prepare(printed, WorkoutPrintLayout.AppliedStretch(_path));
         double appScale = SheetRenderer.Paginate(printed)[0].Scale;
 
         var props = Part(_path, "styles.xml").Descendants(Style + "page-layout-properties").First(p => p.Attribute(Style + "scale-to") != null);

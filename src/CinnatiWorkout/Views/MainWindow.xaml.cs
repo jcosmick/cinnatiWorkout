@@ -238,9 +238,12 @@ public partial class MainWindow : Window
         Mouse.OverrideCursor = Cursors.Wait;
         try
         {
-            sheets = Path.GetExtension(_openPath).Equals(".ods", StringComparison.OrdinalIgnoreCase)
-                ? Printing.OdsSheetReader.Read(_openPath)
-                : Printing.XlsxSheetReader.Read(_openPath);
+            // Schede allenamento: lette come le vede l'editor (senza la colonna NOTE, anche nei file non ancora risalvati).
+            sheets = FileNode.KindOf(_openPath) == "workout" && Path.GetExtension(_openPath).Equals(".ods", StringComparison.OrdinalIgnoreCase)
+                ? [WorkoutPlan.ReadForPrint(_openPath)]
+                : Path.GetExtension(_openPath).Equals(".ods", StringComparison.OrdinalIgnoreCase)
+                    ? Printing.OdsSheetReader.Read(_openPath)
+                    : Printing.XlsxSheetReader.Read(_openPath);
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or System.Xml.XmlException or UnauthorizedAccessException)
         {
@@ -257,8 +260,8 @@ public partial class MainWindow : Window
         {
             // Schede allenamento: al massimo 2 schede per foglio, con testi e tabella ingranditi per leggerle meglio
             // (lo stesso layout scritto nel file a ogni salvataggio).
-            bool applied = WorkoutPrintLayout.IsApplied(_openPath);
-            foreach (var sheet in sheets) WorkoutPrintLayout.Prepare(sheet, applied);
+            var appliedStretch = WorkoutPrintLayout.AppliedStretch(_openPath);
+            foreach (var sheet in sheets) WorkoutPrintLayout.Prepare(sheet, appliedStretch);
             // Logo delle impostazioni: solo sulle schede allenamento, non sulle pliche.
             if (_settings.LoadLogo() is { } logo)
                 foreach (var sheet in sheets) sheet.Logo = logo;

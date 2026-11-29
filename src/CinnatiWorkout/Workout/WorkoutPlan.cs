@@ -36,10 +36,18 @@ public sealed class ExerciseRow : Observable
     internal void Load(int index, string value) => _values[index] = value;
 }
 
-/// <summary>Un blocco "SCHEDA X:" con intestazione e righe esercizio.</summary>
+/// <summary>Un blocco "SCHEDA X:" con intestazione, righe esercizio e nota sotto la tabella.</summary>
 public sealed class WorkoutBlock : Observable
 {
-    string _name = "";
+    /// <summary>
+    /// Caratteri massimi della nota di scheda: con due schede da 9 esercizi, entrambe con una nota così lunga (anche
+    /// tutta in maiuscolo), le due schede stanno ancora sullo stesso foglio senza rimpicciolire la stampa.
+    /// Misurato: fino a circa 1090 caratteri in maiuscolo e 1390 in minuscolo; si tiene un margine per il diverso
+    /// andare a capo delle parole (vedi WorkoutBlockNoteTests).
+    /// </summary>
+    public const int NoteMaxLength = 1000;
+
+    string _name = "", _note = "";
 
     public string Name
     {
@@ -47,11 +55,21 @@ public sealed class WorkoutBlock : Observable
         set { if (Set(ref _name, value)) Changed?.Invoke(); }
     }
 
+    /// <summary>Nota della scheda, sotto la tabella degli esercizi (riga unita su tutta la larghezza della tabella).</summary>
+    public string Note
+    {
+        get => _note;
+        set { if (Set(ref _note, value ?? "")) Changed?.Invoke(); }
+    }
+
     public required IReadOnlyList<string> Headers { get; init; }
     internal IReadOnlyList<int> Columns { get; init; } = [];
+    /// <summary>Colonne occupate dalla tabella, dalla prima colonna alla fine dell'ultima (per unire la riga della nota).</summary>
+    internal int Span { get; init; } = 1;
     internal int LabelColumn { get; init; }
     internal XElement? LabelRow { get; set; }
     internal XElement? HeaderRow { get; set; }
+    internal XElement? NoteRow { get; set; }
     internal List<XElement> SavedRowElements { get; } = [];
     internal Action? Changed { get; set; }
 
@@ -113,6 +131,7 @@ public sealed class WorkoutPlan : Observable
             Name = $"SCHEDA {letter}:",
             Headers = model.Headers,
             Columns = model.Columns,
+            Span = model.Span,
             LabelColumn = model.LabelColumn,
         };
         for (int i = 0; i < 6; i++) block.Rows.Add(new ExerciseRow(block.Headers.Count));
@@ -134,8 +153,11 @@ public sealed class WorkoutPlan : Observable
     {
         Note = "";
         foreach (var block in Blocks)
+        {
+            block.Note = "";
             foreach (var row in block.Rows)
                 for (int i = 0; i < row.Count; i++) row[i] = "";
+        }
     }
 
     public void Save()
@@ -173,7 +195,7 @@ public sealed class WorkoutPlan : Observable
 
             block.SavedRowElements.Clear();
             block.SavedRowElements.AddRange(block.Rows.Select(r => r.Element!));
-            previousEnd = last;
+            previousEnd = SaveBlockNote(block, last);
         }
 
         // Il file salvato (quello che Drive sincronizza) prende lo stesso layout della stampa dall'app.
@@ -207,7 +229,7 @@ public sealed class WorkoutPlan : Observable
 
     /// <summary>
     /// Scrive la nota generale. Se il file non ha ancora la riga della nota, la crea sotto
-    /// l'intestazione con lo stesso aspetto della stampa (riga grigio chiaro unita su tutte le colonne).
+    /// l'intestazione con lo stesso aspetto della stampa (riga unita su tutte le colonne, testo a sinistra, senza sfondo).
     /// </summary>
     void SaveNote()
     {
@@ -234,6 +256,37 @@ public sealed class WorkoutPlan : Observable
         _doc.SetText(_noteRow, 0, Note);
     }
 
+    /// <summary>
+    /// Scrive la nota della scheda nella riga subito sotto l'ultimo esercizio (creata se manca, tolta se la nota è vuota),
+    /// con lo stesso aspetto della nota generale. Restituisce l'ultima riga della scheda.
+    /// </summary>
+    XElement SaveBlockNote(WorkoutBlock block, XElement last)
+    {
+        if (block.Note.Trim().Length == 0)
+        {
+            block.NoteRow?.Remove();
+            block.NoteRow = null;
+            return last;
+        }
+
+        int column = block.Columns[0];
+        if (block.NoteRow == null)
+        {
+            // Riga nuova senza lo stile (l'altezza) delle righe esercizio: l'altezza la decide il testo.
+            block.NoteRow = _doc.InsertBlankRowAfter(last);
+            block.NoteRow.Attribute(OdsDocument.TableNs + "style-name")?.Remove();
+            _doc.SetCellStyle(block.NoteRow, column, _doc.EnsureCellStyle(WorkoutPrintLayout.NoteStyleName, NoteStyle()));
+            _doc.MergeAcross(block.NoteRow, column, Math.Max(block.Span, 1));
+        }
+        else if (last.ElementsAfterSelf().FirstOrDefault() != block.NoteRow)
+        {
+            block.NoteRow.Remove();
+            last.AddAfterSelf(block.NoteRow);
+        }
+        _doc.SetText(block.NoteRow, column, block.Note);
+        return block.NoteRow;
+    }
+
     static XElement NoteStyle()
     {
         XNamespace style = OdsDocument.StyleNs, fo = OdsDocument.FoNs;
@@ -241,12 +294,11 @@ public sealed class WorkoutPlan : Observable
             new XAttribute(style + "family", "table-cell"),
             new XAttribute(style + "parent-style-name", "Default"),
             new XElement(style + "table-cell-properties",
-                new XAttribute(fo + "background-color", "#f2f2f2"),
                 new XAttribute(fo + "wrap-option", "wrap"),
                 new XAttribute(style + "text-align-source", "fix"),
                 new XAttribute(style + "vertical-align", "middle")),
             new XElement(style + "paragraph-properties",
-                new XAttribute(fo + "text-align", "center")),
+                new XAttribute(fo + "text-align", "start")),
             new XElement(style + "text-properties",
                 new XAttribute(fo + "color", "#000000"),
                 new XAttribute(style + "font-name", "Arial"),
@@ -256,9 +308,10 @@ public sealed class WorkoutPlan : Observable
 
     void RemoveFromSheet(WorkoutBlock block)
     {
-        var last = block.SavedRowElements.LastOrDefault() ?? block.HeaderRow ?? block.LabelRow!;
+        var last = block.NoteRow ?? block.SavedRowElements.LastOrDefault() ?? block.HeaderRow ?? block.LabelRow!;
         // Toglie anche fino a due righe vuote di separazione successive.
         foreach (var spacer in last.ElementsAfterSelf().Take(2).TakeWhile(_doc.IsEmpty).ToList()) spacer.Remove();
+        block.NoteRow?.Remove();
         foreach (var element in block.SavedRowElements) element.Remove();
         block.HeaderRow?.Remove();
         block.LabelRow?.Remove();
@@ -287,38 +340,49 @@ public sealed class WorkoutPlan : Observable
             if (columns.Count == 0) continue;
             if (firstLabel < 0) firstLabel = i;
 
+            // La colonna NOTE non si usa più: si toglie e il suo spazio va alla colonna a sinistra (ESERCIZIO).
+            // Il documento in memoria cambia subito, così sparisce dall'editor, dalla stampa e dal file al salvataggio.
+            int noteIndex = headers.FindIndex(IsNoteHeader);
+            int headerSpan = _doc.ColumnSpan(header, columns[0]);
+            var exerciseRows = BlockRows(rows, i + 2, columns[0], headerSpan);
+            if (noteIndex > 0)
+            {
+                // Il contenuto della colonna NOTE si scarta (anche dove l'unione non è possibile).
+                int noteColumn = columns[noteIndex];
+                foreach (var row in exerciseRows.Prepend(header))
+                    if (!_doc.MergeIntoLeft(row, noteColumn)) _doc.SetText(row, noteColumn, "");
+                columns.RemoveAt(noteIndex);
+                headers.RemoveAt(noteIndex);
+            }
+
             var block = new WorkoutBlock
             {
                 Name = label,
                 Headers = headers,
                 Columns = columns,
+                Span = columns[^1] + _doc.ColumnSpan(header, columns[^1]) - columns[0],
                 LabelColumn = labelColumn,
                 LabelRow = rows[i],
                 HeaderRow = header,
             };
 
-            // Le righe vuote ma formattate come esercizi (stessa unione di celle o stesso stile)
-            // fanno parte della scheda: sono gli spazi lasciati liberi da compilare.
-            int headerSpan = _doc.ColumnSpan(header, columns[0]);
-            string? rowStyle = null;
-            int j = i + 2;
-            for (; j < rows.Count; j++)
+            foreach (var row in exerciseRows)
             {
-                var row = rows[j];
-                var (_, text) = _doc.FirstText(row);
-                if (text != null && BlockLabel.IsMatch(text)) break;
-                if (text == null)
-                {
-                    bool sameSpan = headerSpan > 1 && _doc.ColumnSpan(row, columns[0]) == headerSpan;
-                    bool sameStyle = rowStyle != null && _doc.CellStyle(row, columns[0]) == rowStyle;
-                    if (!sameSpan && !sameStyle) break;
-                }
-                rowStyle ??= _doc.CellStyle(row, columns[0]);
-
                 var exercise = new ExerciseRow(columns.Count) { Element = row };
                 for (int k = 0; k < columns.Count; k++) exercise.Load(k, _doc.GetText(row, columns[k]));
                 block.Rows.Add(exercise);
                 block.SavedRowElements.Add(row);
+            }
+            int j = i + 2 + exerciseRows.Count;
+
+            // Nota della scheda: la riga con testo subito sotto gli esercizi, unita oltre la colonna ESERCIZIO.
+            // Lo stile si riporta a quello delle note (senza sfondo, a sinistra), anche per le note scritte a mano nel file.
+            if (j < rows.Count && IsBlockNoteRow(rows[j], columns[0], headerSpan))
+            {
+                block.NoteRow = rows[j];
+                block.Note = _doc.GetText(rows[j], columns[0]);
+                _doc.SetCellStyle(rows[j], columns[0], _doc.EnsureCellStyle(WorkoutPrintLayout.NoteStyleName, NoteStyle()));
+                j++;
             }
 
             _templateLabel ??= new XElement(rows[i]);
@@ -346,8 +410,82 @@ public sealed class WorkoutPlan : Observable
             _noteRow = top[^1].Row;
             _note = _doc.GetText(_noteRow, 0);
         }
+        if (_titleRow != null) RemoveSpaceAboveTitle();
 
         Blocks.CollectionChanged += (_, _) => MarkDirty();
+    }
+
+    /// <summary>
+    /// Il nome dell'atleta sale subito sotto l'intestazione del personal trainer: si tolgono le righe vuote in mezzo
+    /// (il logo, a sinistra, può scendere accanto al nome centrato). Come per la colonna NOTE, il documento in memoria
+    /// cambia subito, così vale per l'editor, la stampa e il file al salvataggio.
+    /// </summary>
+    void RemoveSpaceAboveTitle()
+    {
+        var above = _titleRow!.ElementsBeforeSelf(OdsDocument.TableNs + "table-row").ToList();
+        int keep = above.Count;
+        while (keep > 0 && _doc.IsEmpty(above[keep - 1])) keep--;
+        // Solo tra l'intestazione e il nome: se sopra il nome è tutto vuoto non c'è niente da avvicinare.
+        if (keep == 0 || keep == above.Count) return;
+
+        // Non si toccano righe con immagini nelle celle o coperte da un'unione verticale che parte più in alto.
+        var empty = above.Skip(keep).ToList();
+        if (empty.Any(r => r.Descendants().Any(e => e.Name.LocalName == "frame"))) return;
+        int Repeat(XElement row) => (int?)row.Attribute(OdsDocument.TableNs + "number-rows-repeated") ?? 1;
+        int kept = above.Take(keep).Sum(Repeat), index = 0;
+        foreach (var row in above.Take(keep))
+        {
+            int span = row.Elements().Select(c => (int?)c.Attribute(OdsDocument.TableNs + "number-rows-spanned") ?? 1).DefaultIfEmpty(1).Max();
+            if (index + Repeat(row) - 1 + span - 1 >= kept) return;
+            index += Repeat(row);
+        }
+        foreach (var row in empty) row.Remove();
+    }
+
+    /// <summary>Riga della nota di scheda: testo nella prima colonna, in una cella unita più larga della colonna ESERCIZIO.</summary>
+    bool IsBlockNoteRow(XElement row, int column, int headerSpan)
+    {
+        var (_, text) = _doc.FirstText(row);
+        return text != null && !BlockLabel.IsMatch(text) && _doc.GetText(row, column).Length > 0
+               && _doc.ColumnSpan(row, column) > Math.Max(headerSpan, 1);
+    }
+
+    static bool IsNoteHeader(string header) => header.StartsWith("NOTE", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Righe esercizio di una scheda a partire da <paramref name="first"/>. Anche le righe vuote ma formattate come
+    /// esercizi (stessa unione di celle o stesso stile) fanno parte della scheda: sono gli spazi lasciati liberi da compilare.
+    /// </summary>
+    List<XElement> BlockRows(List<XElement> rows, int first, int column, int headerSpan)
+    {
+        var result = new List<XElement>();
+        string? rowStyle = null;
+        for (int j = first; j < rows.Count; j++)
+        {
+            var row = rows[j];
+            var (_, text) = _doc.FirstText(row);
+            if (text != null && BlockLabel.IsMatch(text)) break;
+            if (IsBlockNoteRow(row, column, headerSpan)) break;
+            if (text == null)
+            {
+                bool sameSpan = headerSpan > 1 && _doc.ColumnSpan(row, column) == headerSpan;
+                bool sameStyle = rowStyle != null && _doc.CellStyle(row, column) == rowStyle;
+                if (!sameSpan && !sameStyle) break;
+            }
+            rowStyle ??= _doc.CellStyle(row, column);
+            result.Add(row);
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// Foglio da stampare con i dati salvati su disco, senza la colonna NOTE anche se il file non è ancora stato
+    /// risalvato dall'app.
+    /// </summary>
+    public static Printing.Sheet ReadForPrint(string path)
+    {
+        var plan = Load(path);
+        return Printing.OdsSheetReader.ReadFirst(plan._doc.Content, plan._doc.ReadPart("styles.xml"));
     }
 
     void Track(WorkoutBlock block)

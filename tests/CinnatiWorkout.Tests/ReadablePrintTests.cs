@@ -281,7 +281,7 @@ public class ReadablePrintTests
     }
 
     [Fact]
-    public void TrainerTitleIsBlack_AndNoteBackgroundIsLightGrey()
+    public void TrainerTitleIsBlack_AndNoteIsLeftAlignedWithoutBackground()
     {
         var sheet = WithSchede(2);
         var pink = System.Windows.Media.Color.FromRgb(0xF7, 0xD1, 0xD5);
@@ -293,7 +293,8 @@ public class ReadablePrintTests
         SheetRenderer.PrepareReadablePrint(sheet);
 
         Assert.Equal(System.Windows.Media.Colors.Black, sheet.GetCell(0, 2)!.Format.Foreground);
-        Assert.Equal(SheetRenderer.NoteBackground, sheet.GetCell(1, 0)!.Format.Background);
+        Assert.True(sheet.GetCell(1, 0)!.Format.Background is not { A: > 0 });
+        Assert.Equal(HAlign.Left, sheet.GetCell(1, 0)!.Format.HAlign);
         Assert.Null(sheet.GetCell(0, 0)!.Format.Background);
     }
 

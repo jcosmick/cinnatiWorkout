@@ -19,11 +19,21 @@ namespace CinnatiWorkout.Workout;
 /// <remarks>
 /// I testi si ingrandiscono una volta sola: il file porta un segno nei metadati (<see cref="MarkerName"/>) e da lì in poi
 /// si ingrandiscono solo le celle con lo stile della nota creato dall'app. Righe, interruzioni di pagina, scala e logo
-/// si ricalcolano a ogni salvataggio, così seguono le schede aggiunte o tolte.
+/// si ricalcolano a ogni salvataggio, così seguono le schede aggiunte o tolte: i metadati portano anche di quanto sono
+/// state allungate le righe (<see cref="StretchName"/>), così si riportano all'altezza di partenza e si riallungano
+/// sullo spazio rimasto (che cambia aggiungendo esercizi o note).
 /// </remarks>
 public static class WorkoutPrintLayout
 {
     const string MarkerName = "CinnatiLayoutStampa";
+    const string StretchName = "CinnatiAllungamentoRighe";
+    /// <summary>Allungamento massimo delle righe per riempire il foglio.</summary>
+    const double MaxRowStretch = 1.35;
+    /// <summary>
+    /// Allungamento presunto per i file salvati prima che venisse scritto nei metadati: il massimo. Se in realtà era
+    /// minore (foglio già pieno), il nuovo allungamento, limitato dal foglio, ridà comunque le stesse altezze.
+    /// </summary>
+    const double LegacyStretch = MaxRowStretch;
     const string LogoName = "CinnatiLogo";
     const string LogoPart = "Pictures/cinnati-logo.png";
     const string ManifestPart = "META-INF/manifest.xml";
@@ -47,34 +57,61 @@ public static class WorkoutPrintLayout
     public static Func<BitmapSource?>? LogoSource { get; set; }
 
     /// <summary>true se il file ha già il layout di stampa scritto dall'app.</summary>
-    public static bool IsApplied(string path)
+    public static bool IsApplied(string path) => AppliedStretch(path) != null;
+
+    /// <summary>
+    /// Allungamento delle righe scritto nel file dall'app, o null se il file non ha ancora il layout di stampa.
+    /// Da passare a <see cref="Prepare"/>.
+    /// </summary>
+    public static double? AppliedStretch(string path)
     {
         try
         {
             using var zip = ZipFile.OpenRead(path);
             var entry = zip.GetEntry("meta.xml");
-            if (entry == null) return false;
+            if (entry == null) return null;
             using var stream = entry.Open();
-            return HasMarker(XDocument.Load(stream));
+            return StretchOf(XDocument.Load(stream));
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or XmlException or UnauthorizedAccessException)
         {
-            return false;
+            return null;
         }
     }
 
-    static bool HasMarker(XDocument? meta) =>
-        meta?.Descendants(Meta + "user-defined").Any(e => (string?)e.Attribute(Meta + "name") == MarkerName) == true;
+    static XElement? UserDefined(XDocument? meta, string name) =>
+        meta?.Descendants(Meta + "user-defined").FirstOrDefault(e => (string?)e.Attribute(Meta + "name") == name);
 
-    /// <summary>Prepara per la stampa un foglio letto da una scheda allenamento: lo stesso calcolo del salvataggio.</summary>
-    public static void Prepare(Sheet sheet, bool applied)
+    static double? StretchOf(XDocument? meta)
     {
+        if (UserDefined(meta, MarkerName) == null) return null;
+        return double.TryParse(UserDefined(meta, StretchName)?.Value, NumberStyles.Float, Inv, out var stretch) && stretch >= 1
+            ? stretch
+            : LegacyStretch;
+    }
+
+    /// <summary>
+    /// Prepara per la stampa un foglio letto da una scheda allenamento: lo stesso calcolo del salvataggio.
+    /// <paramref name="appliedStretch"/> è l'allungamento delle righe già scritto nel file (<see cref="AppliedStretch"/>),
+    /// null se il file non ha ancora il layout. Restituisce l'allungamento usato adesso.
+    /// </summary>
+    public static double Prepare(Sheet sheet, double? appliedStretch)
+    {
+        bool applied = appliedStretch != null;
         // Dopo il primo salvataggio l'area di stampa del file è quella scritta dall'app: si ricalcola sulle celle usate,
         // così segue le schede aggiunte.
-        // Le righe del file sono già allungate: non si allungano di nuovo (l'allungamento ha un limite, e ripeterlo
-        // a ogni salvataggio o stampa le farebbe crescere ogni volta).
         if (applied) sheet.PrintArea = sheet.UsedArea;
-        SheetRenderer.PrepareReadablePrint(sheet, maxRowStretch: applied ? 1 : 1.35,
+        // Le righe del file sono già allungate: si riportano all'altezza di partenza (non sotto quella che serve al testo,
+        // garantita dopo) e si riallungano sullo spazio di adesso. Così una nota o un esercizio aggiunti dopo non fanno
+        // rimpicciolire la stampa, e ripetere il calcolo a ogni salvataggio dà sempre lo stesso risultato.
+        if (appliedStretch is > 1 and var stretch)
+        {
+            var heights = new List<double>();
+            for (int r = 0; r <= sheet.PrintArea.Row2; r++)
+                heights.Add(r >= sheet.PrintArea.Row1 ? sheet.RowHeight(r) / stretch : sheet.RowHeight(r));
+            sheet.SetRowHeights(heights);
+        }
+        return SheetRenderer.PrepareReadablePrint(sheet, maxRowStretch: MaxRowStretch,
             alreadyEnlarged: applied ? (r, c) => sheet.GetCell(r, c)?.StyleName != NoteStyleName : null);
     }
 
@@ -87,11 +124,11 @@ public static class WorkoutPrintLayout
         var styles = doc.ReadPart("styles.xml");
         var meta = doc.ReadPart("meta.xml");
         var manifest = doc.ReadPart(ManifestPart);
-        bool applied = HasMarker(meta);
+        var appliedStretch = StretchOf(meta);
 
         var sheet = OdsSheetReader.ReadFirst(doc.Content, styles);
         var before = sheet.Cells.ToDictionary(c => c.Key, c => c.Value.Format);
-        Prepare(sheet, applied);
+        double stretch = Prepare(sheet, appliedStretch);
         var pages = SheetRenderer.Paginate(sheet);
         var rows = RowIndex(doc);
 
@@ -104,7 +141,8 @@ public static class WorkoutPrintLayout
         if (styles != null && WritePageSetup(doc, styles, sheet.Page, pages[0].Scale)) parts["styles.xml"] = Bytes(styles);
 
         bool manifestChanged = WriteLogo(doc, sheet, logo, manifest, parts);
-        if (!applied)
+        var stretchText = stretch.ToString("0.######", Inv);
+        if (appliedStretch == null || UserDefined(meta, StretchName)?.Value != stretchText)
         {
             if (meta == null)
             {
@@ -117,7 +155,10 @@ public static class WorkoutPrintLayout
             }
             var office = meta.Root!.Element(Office + "meta") ?? new XElement(Office + "meta");
             if (office.Parent == null) meta.Root.Add(office);
-            office.Add(new XElement(Meta + "user-defined", new XAttribute(Meta + "name", MarkerName), "1"));
+            if (UserDefined(meta, MarkerName) == null)
+                office.Add(new XElement(Meta + "user-defined", new XAttribute(Meta + "name", MarkerName), "1"));
+            if (UserDefined(meta, StretchName) is { } saved) saved.Value = stretchText;
+            else office.Add(new XElement(Meta + "user-defined", new XAttribute(Meta + "name", StretchName), stretchText));
             parts["meta.xml"] = Bytes(meta);
         }
         if (manifestChanged && manifest != null) parts[ManifestPart] = Bytes(manifest);
@@ -152,20 +193,21 @@ public static class WorkoutPrintLayout
             Color? foreground = now.Foreground != old.Foreground ? now.Foreground : null;
             bool background = now.Background != old.Background;
             bool wrap = now.Wrap && !old.Wrap;
-            if (size == null && foreground == null && !background && !wrap) continue;
+            bool left = now.HAlign == HAlign.Left && old.HAlign != HAlign.Left;
+            if (size == null && foreground == null && !background && !wrap && !left) continue;
 
             var element = doc.CellElement(row, key.Col);
             if (OdsDocument.IsCovered(element)) continue;
-            var name = DerivedCellStyle(doc, cell.StyleName, size, foreground, background ? now.Background ?? Colors.Transparent : null, wrap, created);
+            var name = DerivedCellStyle(doc, cell.StyleName, size, foreground, background ? now.Background ?? Colors.Transparent : null, wrap, left, created);
             element.SetAttributeValue(Table + "style-name", name);
         }
     }
 
     /// <summary>Nuovo stile automatico: copia dello stile della cella (o figlio, se è uno stile comune) con le modifiche.</summary>
     static string DerivedCellStyle(OdsDocument doc, string? baseName, double? size, Color? foreground, Color? background, bool wrap,
-        Dictionary<string, string> created)
+        bool left, Dictionary<string, string> created)
     {
-        var key = $"{baseName}|{size?.ToString("0.###", Inv)}|{foreground}|{background}|{wrap}";
+        var key = $"{baseName}|{size?.ToString("0.###", Inv)}|{foreground}|{background}|{wrap}|{left}";
         if (created.TryGetValue(key, out var existing)) return existing;
 
         var auto = doc.AutomaticStyles;
@@ -195,6 +237,11 @@ public static class WorkoutPrintLayout
             Properties(style, "table-cell-properties").SetAttributeValue(Fo + "background-color", b.A == 0 ? "transparent" : Hex(b));
         if (wrap)
             Properties(style, "table-cell-properties").SetAttributeValue(Fo + "wrap-option", "wrap");
+        if (left)
+        {
+            Properties(style, "table-cell-properties").SetAttributeValue(Style + "text-align-source", "fix");
+            Properties(style, "paragraph-properties").SetAttributeValue(Fo + "text-align", "start");
+        }
 
         auto.Add(style);
         created[key] = name;

@@ -158,6 +158,37 @@ public sealed class OdsDocument
         }
     }
 
+    /// <summary>
+    /// Toglie la cella alla colonna <paramref name="col"/> dandone lo spazio alla cella (o cella unita) alla sua
+    /// sinistra: questa si allarga e la cella tolta diventa "coperta", senza testo. Le colonne del foglio non cambiano.
+    /// </summary>
+    /// <returns>false se a sinistra non c'è una cella da allargare (la riga resta com'è).</returns>
+    public bool MergeIntoLeft(XElement row, int col)
+    {
+        if (col <= 0) return false;
+        var cells = Cells(row);
+        if (col >= cells.Count || cells[col].Name == CoveredCellName) return false;
+
+        int start = col - 1;
+        while (start > 0 && cells[start].Name == CoveredCellName) start--;
+        var left = cells[start];
+        if (left.Name == CoveredCellName) return false;
+        int leftSpan = (int?)left.Attribute(ColumnsSpanned) ?? 1;
+        if (start + leftSpan != col) return false;
+        if (((int?)left.Attribute(TableNs + "number-rows-spanned") ?? 1) > 1) return false;
+        if (((int?)cells[col].Attribute(TableNs + "number-rows-spanned") ?? 1) > 1) return false;
+
+        var removed = cells[col];
+        int removedSpan = (int?)removed.Attribute(ColumnsSpanned) ?? 1;
+        left.SetAttributeValue(ColumnsSpanned, leftSpan + removedSpan);
+        left.SetAttributeValue(TableNs + "number-rows-spanned", 1);
+        ClearCell(removed);
+        removed.Attribute(ColumnsSpanned)?.Remove();
+        removed.Attribute(TableNs + "number-rows-spanned")?.Remove();
+        removed.Name = CoveredCellName;
+        return true;
+    }
+
     public void SetCellStyle(XElement row, int col, string styleName) => Cell(row, col).SetAttributeValue(StyleName, styleName);
 
     /// <summary>Aggiunge uno stile di cella automatico (se non esiste già) e ne restituisce il nome.</summary>

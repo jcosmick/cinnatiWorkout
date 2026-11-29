@@ -59,7 +59,6 @@ public partial class WorkoutEditor : UserControl, IDocumentEditor
         {
             var header = block.Headers[i];
             bool isName = i == 0;
-            bool isNote = header.StartsWith("NOTE", StringComparison.OrdinalIgnoreCase);
             bool isShort = header is "REC" or "KG";
             // Le colonne con testi più lunghi (es. "TEST 6 + 2X4") ricevono più spazio.
             int longest = block.Rows.Select(r => r[i].Length).Append(header.Length).Max();
@@ -68,10 +67,11 @@ public partial class WorkoutEditor : UserControl, IDocumentEditor
             {
                 Header = header.ToUpper(Num.Culture),
                 Binding = new Binding($"[{i}]") { UpdateSourceTrigger = UpdateSourceTrigger.PropertyChanged },
-                Width = isName ? new DataGridLength(2.1, DataGridLengthUnitType.Star)
+                // ESERCIZIO prende anche lo spazio della vecchia colonna NOTE.
+                Width = isName ? new DataGridLength(3.2, DataGridLengthUnitType.Star)
                       : isShort ? new DataGridLength(68)
-                      : new DataGridLength(isNote ? Math.Max(weight, 1.1) : weight, DataGridLengthUnitType.Star),
-                MinWidth = isName ? 170 : isNote ? 80 : Math.Max(60, longest * 7.5 + 24),
+                      : new DataGridLength(weight, DataGridLengthUnitType.Star),
+                MinWidth = isName ? 250 : Math.Max(60, longest * 7.5 + 24),
                 ElementStyle = (Style)FindResource(isName ? "CellTextWrapStrong" : "CellTextWrap"),
                 EditingElementStyle = (Style)FindResource("CellEditorWrap"),
             });
@@ -160,6 +160,7 @@ public partial class WorkoutEditor : UserControl, IDocumentEditor
         body.Children.Add(headerBar);
         body.Children.Add(grid);
         body.Children.Add(addRow);
+        body.Children.Add(BuildBlockNote(block));
 
         return new Border
         {
@@ -168,6 +169,55 @@ public partial class WorkoutEditor : UserControl, IDocumentEditor
             Margin = new Thickness(0, 0, 0, 20),
             Child = body,
         };
+    }
+
+    /// <summary>
+    /// Nota della scheda (stampata sotto la tabella), con il conteggio dei caratteri: oltre
+    /// <see cref="WorkoutBlock.NoteMaxLength"/> due schede non starebbero più su un foglio senza rimpicciolire la stampa.
+    /// </summary>
+    UIElement BuildBlockNote(WorkoutBlock block)
+    {
+        var label = new TextBlock { Text = "NOTE SCHEDA", Style = (Style)FindResource("FieldLabel") };
+        var counter = new TextBlock { Style = (Style)FindResource("Muted"), HorizontalAlignment = HorizontalAlignment.Right };
+        var labels = new Grid();
+        labels.Children.Add(label);
+        labels.Children.Add(counter);
+
+        // Senza "a capo" manuali: ogni a capo consumerebbe una riga intera e il limite di caratteri non basterebbe più.
+        var box = new TextBox
+        {
+            AcceptsReturn = false,
+            TextWrapping = TextWrapping.Wrap,
+            MinHeight = 40,
+            VerticalContentAlignment = VerticalAlignment.Top,
+            MaxLength = WorkoutBlock.NoteMaxLength,
+            Margin = new Thickness(0, 5, 0, 0),
+        };
+        box.SetBinding(TextBox.TextProperty, new Binding(nameof(WorkoutBlock.Note)) { Source = block, UpdateSourceTrigger = UpdateSourceTrigger.PropertyChanged });
+        var hint = new TextBlock
+        {
+            Text = "Es. Recupero completo tra le serie pesanti, ultima serie a cedimento…",
+            IsHitTestVisible = false,
+            Margin = new Thickness(11, 14, 0, 0),
+            FontStyle = FontStyles.Italic,
+            Foreground = (Brush)FindResource("SubtleBrush"),
+        };
+        var field = new Grid();
+        field.Children.Add(box);
+        field.Children.Add(hint);
+
+        void Refresh()
+        {
+            hint.Visibility = box.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+            counter.Text = $"{box.Text.Length}/{WorkoutBlock.NoteMaxLength}";
+        }
+        box.TextChanged += (_, _) => Refresh();
+        Refresh();
+
+        var panel = new StackPanel { Margin = new Thickness(20, 0, 20, 18) };
+        panel.Children.Add(labels);
+        panel.Children.Add(field);
+        return panel;
     }
 
     static void AddRow(WorkoutBlock block, DataGrid grid)

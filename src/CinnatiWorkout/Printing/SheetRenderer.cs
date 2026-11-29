@@ -114,8 +114,9 @@ public static class SheetRenderer
     /// testo non ci sta più) e, se avanza spazio in altezza, righe allungate per riempire la pagina.
     /// <paramref name="alreadyEnlarged"/> indica le celle il cui testo è già stato ingrandito (layout già scritto nel file):
     /// non vengono ingrandite di nuovo, così ripetere la preparazione sullo stesso file dà sempre lo stesso risultato.
+    /// Restituisce di quanto sono state allungate le righe per riempire la pagina (1 = per niente).
     /// </summary>
-    public static void PrepareReadablePrint(Sheet sheet, double textScale = 1.25, double maxRowStretch = 1.35, int blocksPerPage = 2,
+    public static double PrepareReadablePrint(Sheet sheet, double textScale = 1.25, double maxRowStretch = 1.35, int blocksPerPage = 2,
         Func<int, int, bool>? alreadyEnlarged = null)
     {
         var area = sheet.PrintArea;
@@ -167,22 +168,17 @@ public static class SheetRenderer
         double availH = page.Paper.Height - page.Margins.Top - page.Margins.Bottom;
         double contentW = sheet.ColumnX(area.Col2 + 1) - sheet.ColumnX(area.Col1);
         double tallest = PageChunks(sheet).Max(c => sheet.RowY(c.Row2 + 1) - sheet.RowY(c.Row1));
-        if (contentW <= 0 || tallest <= 0) return;
+        if (contentW <= 0 || tallest <= 0) return 1;
         double stretch = Math.Min(maxRowStretch, availH / tallest / (availW / contentW) * 0.995);
-        if (stretch <= 1.01) return;
+        if (stretch <= 1.01) return 1;
         for (int r = area.Row1; r <= area.Row2; r++) heights[r] *= stretch;
         sheet.SetRowHeights(heights);
+        return stretch;
     }
 
-    /// <summary>Grigio chiarissimo per lo sfondo della nota generale in stampa.</summary>
-    public static readonly Color NoteBackground = Color.FromRgb(0xF2, 0xF2, 0xF2);
-
-    static readonly System.Text.RegularExpressions.Regex TrainerLabel =
-        new(@"PERSONAL\s+TRAINER", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
-
     /// <summary>
-    /// Colori della stampa, uguali per tutte le schede qualunque sia il file: il titolo "… PERSONAL TRAINER" in nero
-    /// e la nota generale (l'ultima riga con testo in colonna A sopra la prima scheda, se non è anche la prima) su grigio chiarissimo.
+    /// Colori della stampa, uguali per tutte le schede qualunque sia il file: tutti i testi in nero (titoli delle colonne compresi)
+    /// e la nota generale (l'ultima riga con testo in colonna A sopra la prima scheda, se non è anche la prima) allineata a sinistra e senza sfondo.
     /// </summary>
     static void ApplyPrintColors(Sheet sheet)
     {
@@ -197,7 +193,7 @@ public static class SheetRenderer
         }
 
         foreach (var (key, cell) in sheet.Cells.ToList())
-            if (key.Row < firstBlock && area.Contains(key.Row, key.Col) && TrainerLabel.IsMatch(cell.Text))
+            if (area.Contains(key.Row, key.Col) && cell.Format.Foreground != Colors.Black)
                 Restyle(key.Row, key.Col, f => f with { Foreground = Colors.Black });
 
         var textRows = Enumerable.Range(area.Row1, Math.Max(0, firstBlock - area.Row1))
@@ -208,8 +204,11 @@ public static class SheetRenderer
         for (int c = area.Col1; c <= area.Col2; c++)
         {
             if (sheet.MergeAt(noteRow, c) is { } m && (m.Row1 != noteRow || m.Col1 != c)) continue;
-            if (sheet.FormatAt(noteRow, c).Background is { } bg && bg.A > 0 && bg != Colors.White)
-                Restyle(noteRow, c, f => f with { Background = NoteBackground });
+            var format = sheet.FormatAt(noteRow, c);
+            bool hasBackground = format.Background is { } bg && bg.A > 0;
+            bool hasText = sheet.GetCell(noteRow, c)?.Text.Trim().Length > 0;
+            if (hasBackground || (hasText && format.HAlign != HAlign.Left))
+                Restyle(noteRow, c, f => f with { Background = hasBackground ? null : f.Background, HAlign = hasText ? HAlign.Left : f.HAlign });
         }
     }
 
@@ -321,7 +320,8 @@ public static class SheetRenderer
     /// <summary>
     /// Logo nell'angolo in alto a sinistra dell'area di stampa, nello spazio libero prima dell'intestazione:
     /// in larghezza fino alla prima cella scritta della prima riga, in altezza fino alla prima cella scritta
-    /// della prima colonna (nella scheda: colonne A–B accanto a "… PERSONAL TRAINER", righe 1–5).
+    /// della prima colonna, o fino in fondo a quella cella se è un titolo centrato che lascia libero l'angolo
+    /// (nella scheda: colonne A–B accanto a "… PERSONAL TRAINER", fino alla riga del nome dell'atleta compresa).
     /// L'immagine mantiene le proporzioni ed è allineata in alto a sinistra.
     /// </summary>
     static void DrawLogo(DrawingContext dc, Sheet sheet, BitmapSource logo) => dc.DrawImage(logo, LogoBounds(sheet, logo));
@@ -340,10 +340,21 @@ public static class SheetRenderer
         while (row <= area.Row2 && !HasText(row, area.Col1)) row++;
 
         // Spazio libero assente o eccessivo (foglio diverso dal modello): riquadro di misura fissa.
-        double maxW = Units.FromCm(6), maxH = Units.FromCm(3);
+        double maxW = Units.FromCm(6), maxH = Units.FromCm(3.4);
         double width = col > area.Col1 && col <= area.Col2 ? sheet.ColumnX(col) - left : Units.FromCm(4);
-        double height = row > area.Row1 && row <= area.Row2 ? sheet.RowY(row) - top : Units.FromCm(2.5);
         double pad = Units.FromCm(0.1);
+
+        // Un titolo centrato (nella scheda: il nome dell'atleta) lascia libero l'angolo a sinistra:
+        // se il testo non arriva fin lì, il logo può scendere accanto al titolo.
+        if (row > area.Row1 && row <= area.Row2 && sheet.GetCell(row, area.Col1) is { Text.Length: > 0 } title
+            && EffectiveAlign(title) == HAlign.Center
+            && (sheet.MergeAt(row, area.Col1) ?? new CellRange(row, area.Col1, row, area.Col1)) is { } titleArea && titleArea.Row1 == row)
+        {
+            double titleW = sheet.ColumnX(titleArea.Col2 + 1) - sheet.ColumnX(titleArea.Col1);
+            double textW = BuildText(title.Text, title.Format, title.Format.FontSize).WidthIncludingTrailingWhitespace;
+            if ((titleW - textW) / 2 >= Math.Min(width, maxW) + pad) row = titleArea.Row2 + 1;
+        }
+        double height = row > area.Row1 && row <= area.Row2 ? sheet.RowY(row) - top : Units.FromCm(2.5);
         var box = new Rect(left + pad, top + pad, Math.Max(1, Math.Min(width, maxW) - 2 * pad), Math.Max(1, Math.Min(height, maxH) - 2 * pad));
 
         double ratio = logo.Height > 0 ? logo.Width / logo.Height : 1;
