@@ -189,6 +189,108 @@ public sealed class OdsDocument
         return true;
     }
 
+    /// <summary>true se la prima cella della riga ha del testo o è l'inizio di un'unione (senza aggiungere celle alla riga).</summary>
+    internal static bool StartsWithContent(XElement row)
+    {
+        var first = row.Elements().FirstOrDefault(IsCell);
+        return first != null && first.Name == CellName
+               && (ReadText(first).Length > 0 || ((int?)first.Attribute(ColumnsSpanned) ?? 1) > 1);
+    }
+
+    /// <summary>
+    /// Sposta la prima cella della riga (testo, stile, unione) di una colonna a destra, lasciando in colonna A una cella
+    /// vuota senza stile. Le celle dalla terza colonna in poi non si muovono: un'unione perde la sua prima colonna,
+    /// una cella singola prende il posto della cella vuota accanto.
+    /// </summary>
+    /// <param name="dryRun">true per controllare soltanto se si può fare.</param>
+    /// <returns>false se non si può (la riga resta com'è): unione su più righe, o cella accanto non vuota.</returns>
+    internal bool ShiftFirstCellRight(XElement row, bool dryRun)
+    {
+        var cells = Cells(row);
+        if (cells.Count < 2 || cells[0].Name != CellName) return false;
+        var first = cells[0];
+        var next = cells[1];
+        if (((int?)first.Attribute(TableNs + "number-rows-spanned") ?? 1) > 1) return false;
+        int span = (int?)first.Attribute(ColumnsSpanned) ?? 1;
+        bool fits = span > 1
+            ? next.Name == CoveredCellName
+            : next.Name == CellName && !next.HasElements && ((int?)next.Attribute(ColumnsSpanned) ?? 1) == 1
+              && Repeat(next, ColumnsRepeated) == 1 && ReadText(next).Length == 0;
+        if (!fits || dryRun) return fits;
+
+        next.Remove();
+        if (span > 2) first.SetAttributeValue(ColumnsSpanned, span - 1);
+        else
+        {
+            first.Attribute(ColumnsSpanned)?.Remove();
+            first.Attribute(TableNs + "number-rows-spanned")?.Remove();
+        }
+        first.AddBeforeSelf(new XElement(CellName));
+        return true;
+    }
+
+    /// <summary>Larghezza della colonna (in pixel WPF), o null se non è indicata.</summary>
+    internal double? ColumnWidth(int col) =>
+        ColumnElement(col, split: false) is { } column
+            ? Printing.Units.ParseLength((string?)FindStyle((string?)column.Attribute(StyleName), "table-column")
+                ?.Element(StyleNs + "table-column-properties")?.Attribute(StyleNs + "column-width"))
+            : null;
+
+    /// <summary>Cambia la larghezza di una sola colonna (con un nuovo stile di colonna, le altre restano com'erano).</summary>
+    internal void SetColumnWidth(int col, double width)
+    {
+        var column = ColumnElement(col, split: true) ?? throw new InvalidOperationException("Colonna non trovata.");
+        var source = FindStyle((string?)column.Attribute(StyleName), "table-column");
+        var style = source != null
+            ? new XElement(source)
+            : new XElement(StyleNs + "style", new XAttribute(StyleNs + "family", "table-column"));
+        var styles = AutomaticStyles;
+        int n = 1;
+        while (styles.Elements(StyleNs + "style").Any(s => (string?)s.Attribute(StyleNs + "name") == $"coCinnati{n}")) n++;
+        style.SetAttributeValue(StyleNs + "name", $"coCinnati{n}");
+        var props = style.Element(StyleNs + "table-column-properties");
+        if (props == null) style.AddFirst(props = new XElement(StyleNs + "table-column-properties"));
+        props.SetAttributeValue(StyleNs + "column-width", (width * 2.54 / 96).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) + "cm");
+        styles.Add(style);
+        column.SetAttributeValue(StyleName, $"coCinnati{n}");
+    }
+
+    XElement? FindStyle(string? name, string family) => name == null ? null :
+        AutomaticStyles.Elements(StyleNs + "style")
+            .FirstOrDefault(s => (string?)s.Attribute(StyleNs + "name") == name && (string?)s.Attribute(StyleNs + "family") == family);
+
+    /// <summary>Elemento table:table-column della colonna; con <paramref name="split"/> separato dalle colonne ripetute insieme a lei.</summary>
+    XElement? ColumnElement(int col, bool split)
+    {
+        int index = 0;
+        foreach (var column in Table.Descendants(TableNs + "table-column").ToList())
+        {
+            int repeat = Repeat(column, ColumnsRepeated);
+            if (col >= index + repeat)
+            {
+                index += repeat;
+                continue;
+            }
+            if (!split || repeat == 1) return column;
+            int before = col - index, after = repeat - before - 1;
+            column.Attribute(ColumnsRepeated)?.Remove();
+            if (before > 0)
+            {
+                var head = new XElement(column);
+                if (before > 1) head.SetAttributeValue(ColumnsRepeated, before);
+                column.AddBeforeSelf(head);
+            }
+            if (after > 0)
+            {
+                var tail = new XElement(column);
+                if (after > 1) tail.SetAttributeValue(ColumnsRepeated, after);
+                column.AddAfterSelf(tail);
+            }
+            return column;
+        }
+        return null;
+    }
+
     public void SetCellStyle(XElement row, int col, string styleName) => Cell(row, col).SetAttributeValue(StyleName, styleName);
 
     /// <summary>Aggiunge uno stile di cella automatico (se non esiste già) e ne restituisce il nome.</summary>

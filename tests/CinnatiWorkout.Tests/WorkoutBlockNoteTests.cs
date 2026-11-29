@@ -92,14 +92,35 @@ public sealed class WorkoutBlockNoteTests : IDisposable
         var note = Find(sheet, "Recupero completo");
         var lastExercise = Find(sheet, "CURL BIL EZ");
         Assert.Equal(lastExercise.Row + 1, note.Row);
-        Assert.Equal(0, note.Col);
+        // Allineata alla tabella (che parte dalla colonna B, lasciando la A alle parentesi dei jump set).
+        Assert.Equal(Find(sheet, "ESERCIZIO").Col, note.Col);
         // Unita su tutta la larghezza della tabella (da ESERCIZIO a SETT.6).
-        var merge = sheet.MergeAt(note.Row, 0);
+        var merge = sheet.MergeAt(note.Row, note.Col);
         Assert.NotNull(merge);
         Assert.Equal(Find(sheet, "SETT.6").Col, merge!.Value.Col2);
         var format = sheet.GetCell(note.Row, note.Col)!.Format;
         Assert.Equal(HAlign.Left, format.HAlign);
         Assert.True(format.Background is not { A: > 0 });
+        // Testo normale (la nota generale invece resta in grassetto).
+        Assert.False(format.Bold);
+    }
+
+    [Fact]
+    public void BlockNote_StaysNormalText_AfterSavingAgain()
+    {
+        var plan = WorkoutPlan.Load(_path);
+        plan.Note = "Nota generale";
+        plan.Blocks[0].Note = "Nota di scheda";
+        plan.Save();
+        WorkoutPlan.Load(_path).Save();
+
+        var sheet = ReadPrepared(_path);
+        var note = Find(sheet, "Nota di scheda");
+        var general = Find(sheet, "Nota generale");
+        Assert.False(sheet.GetCell(note.Row, note.Col)!.Format.Bold);
+        Assert.True(sheet.GetCell(general.Row, general.Col)!.Format.Bold);
+        // Stessa grandezza della nota generale, ingrandita una volta sola.
+        Assert.Equal(sheet.GetCell(general.Row, general.Col)!.Format.FontSize, sheet.GetCell(note.Row, note.Col)!.Format.FontSize, 1);
     }
 
     [Fact]

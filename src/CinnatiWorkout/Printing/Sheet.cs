@@ -129,6 +129,8 @@ public sealed class Sheet
     /// <summary>Interruzioni di pagina manuali: indice della prima riga/colonna della nuova pagina.</summary>
     public HashSet<int> RowBreaks { get; } = [];
     public HashSet<int> ColumnBreaks { get; } = [];
+    /// <summary>Jump set: parentesi graffe dal primo all'ultimo esercizio, nella colonna ESERCIZIO (vedi <see cref="JumpSetBrace"/>).</summary>
+    public List<CellRange> JumpSets { get; } = [];
 
     public double DefaultColumnWidth { get; set; } = 64;
     public double DefaultRowHeight { get; set; } = 20;

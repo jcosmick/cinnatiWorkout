@@ -20,6 +20,7 @@ public static class OdsSheetReader
     static readonly XNamespace Style = OdsDocument.StyleNs;
     static readonly XNamespace Fo = OdsDocument.FoNs;
     static readonly XNamespace Svg = "urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0";
+    static readonly XNamespace Draw = "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0";
 
     // Limiti alle ripetizioni enormi che ODS usa per "tutto il resto del foglio".
     const int MaxColumns = 256;
@@ -119,6 +120,11 @@ public static class OdsSheetReader
                     bool covered = cell.Name == Table + "covered-table-cell";
                     var valueType = (string?)cell.Attribute(Office + "value-type");
 
+                    if (k == 0 && c < MaxColumns)
+                        foreach (var shape in cell.Elements(Draw + "path").Where(IsJumpSet))
+                            if (ParseAddress((string?)shape.Attribute(Table + "end-cell-address") ?? "") is { } end && end.Row >= r)
+                                sheet.JumpSets.Add(new CellRange(r, c, end.Row, c));
+
                     if (cellRepeat > MaxColumns && text.Length == 0) cellRepeat = Math.Max(0, MaxColumns - c);
                     for (int j = 0; j < cellRepeat && c < MaxColumns; j++, c++)
                     {
@@ -205,8 +211,12 @@ public static class OdsSheetReader
             Math.Max(a.Value.Row, b.Value.Row), Math.Max(a.Value.Col, b.Value.Col));
     }
 
+    /// <summary>Parentesi di un jump set scritta dall'app (vedi <see cref="JumpSetBrace"/>).</summary>
+    internal static bool IsJumpSet(XElement shape) =>
+        shape.Name == Draw + "path" && (string?)shape.Attribute(Draw + "name") == JumpSetBrace.ShapeName;
+
     /// <summary>"Foglio1.B7" → come <see cref="CellRange.ParseAddress"/>, ignorando il nome del foglio.</summary>
-    static (int Row, int Col)? ParseAddress(string text)
+    internal static (int Row, int Col)? ParseAddress(string text)
     {
         int dot = text.LastIndexOf('.');
         return CellRange.ParseAddress(dot >= 0 ? text[(dot + 1)..] : text);

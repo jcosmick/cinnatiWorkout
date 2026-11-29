@@ -158,7 +158,7 @@ public partial class WorkoutEditor : UserControl, IDocumentEditor
 
         var body = new StackPanel();
         body.Children.Add(headerBar);
-        body.Children.Add(grid);
+        body.Children.Add(BuildJumpSetGutter(block, grid));
         body.Children.Add(addRow);
         body.Children.Add(BuildBlockNote(block));
 
@@ -169,6 +169,151 @@ public partial class WorkoutEditor : UserControl, IDocumentEditor
             Margin = new Thickness(0, 0, 0, 20),
             Child = body,
         };
+    }
+
+    // --- jump set ------------------------------------------------------------------------------
+
+    const double GutterWidth = 30;
+
+    /// <summary>
+    /// Tabella con, a sinistra, la colonna dei jump set: una parentesi graffa per ogni jump set (clic → menu "Separa")
+    /// e, passando con il mouse vicino al confine tra due esercizi, il pulsante catena che li unisce (o forbici, se sono
+    /// già uniti, per separarli lì).
+    /// </summary>
+    UIElement BuildJumpSetGutter(WorkoutBlock block, DataGrid grid)
+    {
+        var gutter = new Canvas { Width = GutterWidth, Background = Brushes.Transparent };
+        var braces = new Canvas { IsHitTestVisible = true };
+        gutter.Children.Add(braces);
+
+        var link = new Button { Style = (Style)FindResource("IconButton"), Width = 24, Height = 24, FontSize = 12, Visibility = Visibility.Collapsed };
+        link.SetResourceReference(BackgroundProperty, "SurfaceBrush");
+        Panel.SetZIndex(link, 1);
+        gutter.Children.Add(link);
+
+        var host = new Grid { Background = Brushes.Transparent };
+        host.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(GutterWidth) });
+        host.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        host.Children.Add(gutter);
+        Grid.SetColumn(grid, 1);
+        host.Children.Add(grid);
+
+        // Posizione verticale (nella colonna a sinistra) di ogni esercizio: si ridisegna solo quando cambia qualcosa.
+        List<(double Top, double Bottom)> RowBounds()
+        {
+            var bounds = new List<(double, double)>();
+            for (int i = 0; i < block.Rows.Count; i++)
+            {
+                if (grid.ItemContainerGenerator.ContainerFromIndex(i) is not DataGridRow { IsLoaded: true } row) return [];
+                double top = row.TranslatePoint(new Point(0, 0), gutter).Y;
+                bounds.Add((top, top + row.ActualHeight));
+            }
+            return bounds;
+        }
+
+        var rows = new List<(double Top, double Bottom)>();
+        string signature = "";
+        int boundary = -1;
+
+        void PlaceLink()
+        {
+            if (boundary < 0 || boundary + 1 >= rows.Count)
+            {
+                link.Visibility = Visibility.Collapsed;
+                return;
+            }
+            bool joined = block.IsJoinedWithNext(boundary);
+            link.Tag = joined ? "" : "";
+            link.ToolTip = joined ? "Separa qui il jump set" : "Unisci in un jump set";
+            Canvas.SetLeft(link, (GutterWidth - link.Width) / 2);
+            Canvas.SetTop(link, rows[boundary].Bottom - link.Height / 2);
+            link.Visibility = Visibility.Visible;
+        }
+
+        void Redraw(bool force)
+        {
+            var now = RowBounds();
+            var key = string.Join(";", now.Select((b, i) => $"{b.Top:0.#},{b.Bottom:0.#},{block.Rows[i].JumpSet}"));
+            if (!force && key == signature) return;
+            signature = key;
+            rows = now;
+
+            braces.Children.Clear();
+            if (rows.Count == block.Rows.Count)
+                foreach (var (first, last) in block.JumpSets())
+                    braces.Children.Add(BuildBrace(block, grid, first, rows[first].Top, rows[last].Bottom));
+            PlaceLink();
+        }
+
+        grid.LayoutUpdated += (_, _) => Redraw(false);
+        block.JumpSetsChanged += (_, _) => Dispatcher.InvokeAsync(() => Redraw(true), System.Windows.Threading.DispatcherPriority.Loaded);
+
+        // Il confine più vicino al mouse: la metà superiore di un esercizio indica quello sopra, la metà inferiore quello sotto.
+        host.MouseMove += (_, e) =>
+        {
+            double y = e.GetPosition(gutter).Y;
+            int hovered = rows.FindIndex(r => y >= r.Top && y < r.Bottom);
+            int next = hovered < 0 ? -1 : y < (rows[hovered].Top + rows[hovered].Bottom) / 2 ? hovered - 1 : hovered;
+            if (next == boundary) return;
+            boundary = next;
+            PlaceLink();
+        };
+        host.MouseLeave += (_, _) =>
+        {
+            boundary = -1;
+            PlaceLink();
+        };
+        link.Click += (_, _) =>
+        {
+            if (boundary < 0) return;
+            grid.CommitEdit(DataGridEditingUnit.Row, true);
+            if (block.IsJoinedWithNext(boundary)) block.SplitAfter(boundary);
+            else block.JoinWithNext(boundary);
+        };
+        return host;
+    }
+
+    /// <summary>Parentesi di un jump set nella colonna a sinistra, dall'alto del primo esercizio al fondo dell'ultimo.</summary>
+    FrameworkElement BuildBrace(WorkoutBlock block, DataGrid grid, int first, double top, double bottom)
+    {
+        double height = Math.Max(10, bottom - top - 8);
+        var path = new System.Windows.Shapes.Path
+        {
+            Data = Geometry.Parse(Printing.JumpSetBrace.PathData(0, 0, 9, height)),
+            StrokeThickness = 2,
+            StrokeStartLineCap = PenLineCap.Round,
+            StrokeEndLineCap = PenLineCap.Round,
+            StrokeLineJoin = PenLineJoin.Round,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 4, 0),
+        };
+        path.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, "AccentBrush");
+
+        var ungroup = new MenuItem { Header = "Separa jump set", Tag = "" };
+        ungroup.Click += (_, _) =>
+        {
+            grid.CommitEdit(DataGridEditingUnit.Row, true);
+            block.Ungroup(first);
+        };
+        var area = new Border
+        {
+            Width = GutterWidth,
+            Height = bottom - top,
+            Background = Brushes.Transparent,
+            Cursor = Cursors.Hand,
+            ToolTip = "Jump set: clic per separare",
+            Child = path,
+            ContextMenu = new ContextMenu { Items = { ungroup } },
+        };
+        area.MouseLeftButtonUp += (_, e) =>
+        {
+            area.ContextMenu.PlacementTarget = area;
+            area.ContextMenu.IsOpen = true;
+            e.Handled = true;
+        };
+        Canvas.SetTop(area, top);
+        return area;
     }
 
     /// <summary>
@@ -223,9 +368,9 @@ public partial class WorkoutEditor : UserControl, IDocumentEditor
     static void AddRow(WorkoutBlock block, DataGrid grid)
     {
         grid.CommitEdit(DataGridEditingUnit.Row, true);
-        var row = new ExerciseRow(block.Headers.Count);
         int index = grid.SelectedIndex >= 0 ? grid.SelectedIndex + 1 : block.Rows.Count;
-        block.Rows.Insert(index, row);
+        // Aggiunto in mezzo a un jump set, ne fa parte.
+        var row = block.InsertRow(index);
         grid.SelectedItem = row;
         grid.UpdateLayout();
         grid.ScrollIntoView(row);
@@ -250,9 +395,8 @@ public partial class WorkoutEditor : UserControl, IDocumentEditor
     {
         if (RowContext(sender) is not (DataGrid grid, WorkoutBlock block, ExerciseRow row)) return;
         grid.CommitEdit(DataGridEditingUnit.Row, true);
-        int from = block.Rows.IndexOf(row), to = from + delta;
-        if (to < 0 || to >= block.Rows.Count) return;
-        block.Rows.Move(from, to);
+        // I jump set restano interi: si scavalcano o si spostano tutti insieme.
+        if (block.MoveRow(block.Rows.IndexOf(row), delta) < 0) return;
         grid.SelectedItem = row;
     }
 
@@ -281,7 +425,8 @@ public partial class WorkoutEditor : UserControl, IDocumentEditor
 
     void CommitEdits()
     {
-        foreach (var grid in BlocksPanel.Children.OfType<Border>().Select(b => b.Child).OfType<StackPanel>().SelectMany(p => p.Children.OfType<DataGrid>()))
+        foreach (var grid in BlocksPanel.Children.OfType<Border>().Select(b => b.Child).OfType<StackPanel>()
+                     .SelectMany(p => p.Children.OfType<Grid>()).SelectMany(g => g.Children.OfType<DataGrid>()))
             grid.CommitEdit(DataGridEditingUnit.Row, true);
     }
 

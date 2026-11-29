@@ -33,6 +33,18 @@ public sealed class ExerciseRow : Observable
 
     public int Count => _values.Length;
 
+    int _jumpSet;
+
+    /// <summary>
+    /// Jump set dell'esercizio (0 = nessuno): gli esercizi consecutivi con lo stesso numero si eseguono di seguito e sono
+    /// uniti da una parentesi graffa. Si cambia con i metodi di <see cref="WorkoutBlock"/>, che lo tengono coerente.
+    /// </summary>
+    public int JumpSet
+    {
+        get => _jumpSet;
+        internal set { if (Set(ref _jumpSet, value)) Changed?.Invoke(); }
+    }
+
     internal void Load(int index, string value) => _values[index] = value;
 }
 
@@ -74,11 +86,145 @@ public sealed class WorkoutBlock : Observable
     internal Action? Changed { get; set; }
 
     public ObservableCollection<ExerciseRow> Rows { get; } = [];
+
+    // --- jump set --------------------------------------------------------------------------
+    // Un jump set è una sequenza di almeno due esercizi consecutivi con lo stesso ExerciseRow.JumpSet. Dopo ogni modifica
+    // i numeri si riassegnano (1, 2, … dall'alto) e un esercizio rimasto da solo esce dal jump set.
+
+    bool _moving;
+
+    /// <summary>Uno o più jump set sono cambiati (uniti, separati, spostati o con esercizi tolti).</summary>
+    public event EventHandler? JumpSetsChanged;
+
+    public WorkoutBlock() => Rows.CollectionChanged += (_, _) => { if (!_moving) NormalizeJumpSets(); };
+
+    /// <summary>true se l'esercizio alla posizione <paramref name="index"/> e il successivo sono nello stesso jump set.</summary>
+    public bool IsJoinedWithNext(int index) =>
+        index >= 0 && index + 1 < Rows.Count && Rows[index].JumpSet != 0 && Rows[index].JumpSet == Rows[index + 1].JumpSet;
+
+    /// <summary>Primo e ultimo esercizio del jump set che contiene <paramref name="index"/> (l'esercizio stesso se non è in un jump set).</summary>
+    public (int First, int Last) JumpSetAt(int index)
+    {
+        int first = index, last = index;
+        while (IsJoinedWithNext(first - 1)) first--;
+        while (IsJoinedWithNext(last)) last++;
+        return (first, last);
+    }
+
+    /// <summary>Jump set della scheda, dall'alto: primo e ultimo esercizio di ciascuno.</summary>
+    public IEnumerable<(int First, int Last)> JumpSets()
+    {
+        for (int i = 0; i < Rows.Count; i++)
+        {
+            var range = JumpSetAt(i);
+            if (range.Last > range.First) yield return range;
+            i = range.Last;
+        }
+    }
+
+    /// <summary>Unisce l'esercizio <paramref name="index"/> al successivo (con i rispettivi jump set, se ne hanno già uno).</summary>
+    public void JoinWithNext(int index)
+    {
+        if (index < 0 || index + 1 >= Rows.Count || IsJoinedWithNext(index)) return;
+        var (first, _) = JumpSetAt(index);
+        var (_, last) = JumpSetAt(index + 1);
+        int id = Rows.Max(r => r.JumpSet) + 1;
+        for (int i = first; i <= last; i++) Rows[i].JumpSet = id;
+        NormalizeJumpSets();
+    }
+
+    /// <summary>Divide il jump set tra l'esercizio <paramref name="index"/> e il successivo.</summary>
+    public void SplitAfter(int index)
+    {
+        if (!IsJoinedWithNext(index)) return;
+        var (_, last) = JumpSetAt(index);
+        int id = Rows.Max(r => r.JumpSet) + 1;
+        for (int i = index + 1; i <= last; i++) Rows[i].JumpSet = id;
+        NormalizeJumpSets();
+    }
+
+    /// <summary>Scioglie il jump set che contiene l'esercizio <paramref name="index"/>.</summary>
+    public void Ungroup(int index)
+    {
+        if (index < 0 || index >= Rows.Count) return;
+        var (first, last) = JumpSetAt(index);
+        for (int i = first; i <= last; i++) Rows[i].JumpSet = 0;
+        NormalizeJumpSets();
+    }
+
+    /// <summary>Esercizio vuoto alla posizione indicata: se cade dentro un jump set, ne fa parte.</summary>
+    public ExerciseRow InsertRow(int index)
+    {
+        var row = new ExerciseRow(Headers.Count);
+        if (IsJoinedWithNext(index - 1)) row.JumpSet = Rows[index - 1].JumpSet;
+        Rows.Insert(index, row);
+        return row;
+    }
+
+    /// <summary>
+    /// Sposta l'esercizio di un posto (<paramref name="delta"/> = -1 su, +1 giù) senza mai spezzare un jump set: dentro il
+    /// suo jump set cambia ordine con il vicino; dal primo o dall'ultimo posto sposta tutto il jump set. Un esercizio o un
+    /// jump set scavalca per intero il jump set vicino. Restituisce la nuova posizione dell'esercizio (-1 se non si muove).
+    /// </summary>
+    public int MoveRow(int index, int delta)
+    {
+        int target = index + delta;
+        if (index < 0 || index >= Rows.Count || target < 0 || target >= Rows.Count || delta is not (1 or -1)) return -1;
+        var (first, last) = JumpSetAt(index);
+        if (target >= first && target <= last)
+        {
+            Rows.Move(index, target);
+            return target;
+        }
+
+        // Si sposta il gruppo [first, last] oltre il vicino (esercizio o jump set intero) portando il vicino dall'altra parte.
+        var (neighborFirst, neighborLast) = JumpSetAt(delta < 0 ? first - 1 : last + 1);
+        int neighborCount = neighborLast - neighborFirst + 1;
+        _moving = true;
+        try
+        {
+            for (int k = 0; k < neighborCount; k++)
+            {
+                if (delta < 0) Rows.Move(neighborFirst, last);
+                else Rows.Move(neighborFirst + k, first + k);
+            }
+        }
+        finally
+        {
+            _moving = false;
+        }
+        NormalizeJumpSets();
+        return index + delta * neighborCount;
+    }
+
+    void NormalizeJumpSets()
+    {
+        int next = 1;
+        for (int i = 0; i < Rows.Count;)
+        {
+            int last = i;
+            if (Rows[i].JumpSet != 0)
+                while (last + 1 < Rows.Count && Rows[last + 1].JumpSet == Rows[i].JumpSet) last++;
+            int id = last > i ? next++ : 0;
+            for (int k = i; k <= last; k++) Rows[k].JumpSet = id;
+            i = last + 1;
+        }
+        JumpSetsChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>Al caricamento: unisce in un jump set gli esercizi da <paramref name="first"/> a <paramref name="last"/>.</summary>
+    internal void LoadJumpSet(int first, int last)
+    {
+        int id = Rows.Max(r => r.JumpSet) + 1;
+        for (int i = first; i <= last && i < Rows.Count; i++) Rows[i].JumpSet = id;
+        NormalizeJumpSets();
+    }
 }
 
 public sealed class WorkoutPlan : Observable
 {
     static readonly Regex BlockLabel = new(@"^\s*SCHEDA\b", RegexOptions.IgnoreCase);
+    static readonly XNamespace Draw = "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0";
 
     readonly OdsDocument _doc;
     readonly List<WorkoutBlock> _removed = [];
@@ -157,6 +303,7 @@ public sealed class WorkoutPlan : Observable
             block.Note = "";
             foreach (var row in block.Rows)
                 for (int i = 0; i < row.Count; i++) row[i] = "";
+            foreach (var (first, _) in block.JumpSets().ToList()) block.Ungroup(first);
         }
     }
 
@@ -197,12 +344,53 @@ public sealed class WorkoutPlan : Observable
             block.SavedRowElements.AddRange(block.Rows.Select(r => r.Element!));
             previousEnd = SaveBlockNote(block, last);
         }
+        SaveJumpSets();
 
         // Il file salvato (quello che Drive sincronizza) prende lo stesso layout della stampa dall'app.
         var parts = WorkoutPrintLayout.Apply(_doc, WorkoutPrintLayout.LogoSource?.Invoke());
         _doc.Save(parts);
         RefreshTemplates();
         IsDirty = false;
+    }
+
+    /// <summary>
+    /// Parentesi dei jump set: una forma nella cella a sinistra del primo esercizio, che arriva fino a quella dell'ultimo
+    /// (table:end-cell-address). Si riscrivono tutte; posizione, misura e forma le calcola <see cref="WorkoutPrintLayout"/>
+    /// sulle righe definitive. Prima si tolgono anche quelle copiate nelle righe nuove dalla riga modello.
+    /// </summary>
+    void SaveJumpSets()
+    {
+        foreach (var old in _doc.TableElement.Descendants(Draw + "path").Where(Printing.OdsSheetReader.IsJumpSet).ToList()) old.Remove();
+
+        var index = new Dictionary<XElement, int>();
+        int r = 0;
+        foreach (var row in _doc.Rows)
+        {
+            index[row] = r;
+            r += (int?)row.Attribute(OdsDocument.TableNs + "number-rows-repeated") ?? 1;
+        }
+        var sheetName = "'" + ((string?)_doc.TableElement.Attribute(OdsDocument.TableNs + "name") ?? "Foglio1").Replace("'", "''") + "'";
+
+        foreach (var block in Blocks)
+        {
+            // Nella colonna a sinistra della tabella (vedi MakeRoomForJumpSets); senza, la parentesi non avrebbe posto.
+            int column = block.Columns[0] - 1;
+            if (column < 0) continue;
+            foreach (var (first, last) in block.JumpSets())
+            {
+                var end = $"{sheetName}.{ColumnLetters(column)}{index[block.Rows[last].Element!] + 1}";
+                _doc.CellElement(block.Rows[first].Element!, column).AddFirst(new XElement(Draw + "path",
+                    new XAttribute(Draw + "name", Printing.JumpSetBrace.ShapeName),
+                    new XAttribute(OdsDocument.TableNs + "end-cell-address", end)));
+            }
+        }
+    }
+
+    static string ColumnLetters(int col)
+    {
+        var letters = "";
+        for (int c = col + 1; c > 0; c = (c - 1) / 26) letters = (char)('A' + (c - 1) % 26) + letters;
+        return letters;
     }
 
     /// <summary>
@@ -275,7 +463,7 @@ public sealed class WorkoutPlan : Observable
             // Riga nuova senza lo stile (l'altezza) delle righe esercizio: l'altezza la decide il testo.
             block.NoteRow = _doc.InsertBlankRowAfter(last);
             block.NoteRow.Attribute(OdsDocument.TableNs + "style-name")?.Remove();
-            _doc.SetCellStyle(block.NoteRow, column, _doc.EnsureCellStyle(WorkoutPrintLayout.NoteStyleName, NoteStyle()));
+            _doc.SetCellStyle(block.NoteRow, column, BlockNoteStyle());
             _doc.MergeAcross(block.NoteRow, column, Math.Max(block.Span, 1));
         }
         else if (last.ElementsAfterSelf().FirstOrDefault() != block.NoteRow)
@@ -287,7 +475,8 @@ public sealed class WorkoutPlan : Observable
         return block.NoteRow;
     }
 
-    static XElement NoteStyle()
+    /// <summary>Stile delle note: senza sfondo, a sinistra, a capo; la nota generale in grassetto, quelle di scheda no.</summary>
+    static XElement NoteStyle(bool bold = true)
     {
         XNamespace style = OdsDocument.StyleNs, fo = OdsDocument.FoNs;
         return new XElement(style + "style",
@@ -303,8 +492,10 @@ public sealed class WorkoutPlan : Observable
                 new XAttribute(fo + "color", "#000000"),
                 new XAttribute(style + "font-name", "Arial"),
                 new XAttribute(fo + "font-size", "11pt"),
-                new XAttribute(fo + "font-weight", "bold")));
+                new XAttribute(fo + "font-weight", bold ? "bold" : "normal")));
     }
+
+    string BlockNoteStyle() => _doc.EnsureCellStyle(WorkoutPrintLayout.BlockNoteStyleName, NoteStyle(bold: false));
 
     void RemoveFromSheet(WorkoutBlock block)
     {
@@ -317,8 +508,36 @@ public sealed class WorkoutPlan : Observable
         block.LabelRow?.Remove();
     }
 
+    /// <summary>Larghezza della colonna A quando le schede partono dalla colonna B: lo spazio per le parentesi dei jump set.</summary>
+    static readonly double JumpSetGutter = Printing.Units.FromCm(0.6);
+
+    /// <summary>
+    /// Le parentesi dei jump set stanno fuori dalla tabella, a sinistra: se le schede partono dalla colonna A, si spostano
+    /// in B (etichetta "SCHEDA …", intestazione, esercizi e nota di scheda) e la colonna A diventa stretta e vuota.
+    /// La colonna B si allarga di quanto si restringe A, così la larghezza del foglio, l'intestazione e il logo non cambiano:
+    /// la tabella (e la colonna ESERCIZIO) perde solo lo spazio delle parentesi. Come per la colonna NOTE, il documento in
+    /// memoria cambia subito (editor, stampa e file al salvataggio).
+    /// </summary>
+    void MakeRoomForJumpSets(List<XElement> rows)
+    {
+        int first = -1;
+        for (int i = 0; i + 1 < rows.Count && first < 0; i++)
+        {
+            var (column, text) = _doc.FirstText(rows[i]);
+            if (column == 0 && text != null && BlockLabel.IsMatch(text) && OdsDocument.StartsWithContent(rows[i + 1])) first = i;
+        }
+        if (first < 0 || _doc.ColumnWidth(0) is not { } a || _doc.ColumnWidth(1) is not { } b || a < JumpSetGutter + Printing.Units.FromCm(1)) return;
+
+        var shifted = rows.Skip(first).Where(OdsDocument.StartsWithContent).ToList();
+        if (!shifted.All(r => _doc.ShiftFirstCellRight(r, dryRun: true))) return;
+        foreach (var row in shifted) _doc.ShiftFirstCellRight(row, dryRun: false);
+        _doc.SetColumnWidth(0, JumpSetGutter);
+        _doc.SetColumnWidth(1, b + a - JumpSetGutter);
+    }
+
     void Parse()
     {
+        MakeRoomForJumpSets(_doc.Rows);
         var rows = _doc.Rows;
         int firstLabel = -1;
 
@@ -375,13 +594,23 @@ public sealed class WorkoutPlan : Observable
             }
             int j = i + 2 + exerciseRows.Count;
 
+            // Jump set: la parentesi è nella cella a sinistra del primo esercizio e arriva fino alla riga dell'ultimo.
+            for (int k = 0; k < exerciseRows.Count && columns[0] > 0; k++)
+            {
+                var brace = _doc.CellElement(exerciseRows[k], columns[0] - 1).Elements(Draw + "path").FirstOrDefault(Printing.OdsSheetReader.IsJumpSet);
+                var end = Printing.OdsSheetReader.ParseAddress((string?)brace?.Attribute(OdsDocument.TableNs + "end-cell-address") ?? "");
+                if (end == null) continue;
+                int last = Math.Min(k + end.Value.Row - (i + 2 + k), exerciseRows.Count - 1);
+                if (last > k) block.LoadJumpSet(k, last);
+            }
+
             // Nota della scheda: la riga con testo subito sotto gli esercizi, unita oltre la colonna ESERCIZIO.
             // Lo stile si riporta a quello delle note (senza sfondo, a sinistra), anche per le note scritte a mano nel file.
             if (j < rows.Count && IsBlockNoteRow(rows[j], columns[0], headerSpan))
             {
                 block.NoteRow = rows[j];
                 block.Note = _doc.GetText(rows[j], columns[0]);
-                _doc.SetCellStyle(rows[j], columns[0], _doc.EnsureCellStyle(WorkoutPrintLayout.NoteStyleName, NoteStyle()));
+                _doc.SetCellStyle(rows[j], columns[0], BlockNoteStyle());
                 j++;
             }
 

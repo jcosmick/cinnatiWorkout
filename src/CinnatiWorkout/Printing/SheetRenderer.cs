@@ -304,6 +304,9 @@ public static class SheetRenderer
         DrawTexts(dc, sheet, range, region);
         DrawBorders(dc, sheet, range);
         dc.PushClip(new RectangleGeometry(region));
+        foreach (var jumpSet in sheet.JumpSets)
+            if (jumpSet.Row2 >= range.Row1 && jumpSet.Row1 <= range.Row2 && jumpSet.Col1 >= range.Col1 && jumpSet.Col1 <= range.Col2)
+                JumpSetBrace.Draw(dc, sheet, jumpSet);
         foreach (var picture in sheet.Pictures)
             if (picture.Bounds.IntersectsWith(region) && picture.Bounds.Width > 0 && picture.Bounds.Height > 0)
                 dc.DrawImage(picture.Image, picture.Bounds);

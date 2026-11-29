@@ -39,6 +39,8 @@ public static class WorkoutPrintLayout
     const string ManifestPart = "META-INF/manifest.xml";
     /// <summary>Stile della nota creata dall'app (testo ancora da ingrandire).</summary>
     public const string NoteStyleName = "ceCinnatiNote";
+    /// <summary>Stile della nota di scheda creata dall'app (testo normale, ancora da ingrandire).</summary>
+    public const string BlockNoteStyleName = "ceCinnatiBlockNote";
 
     static readonly XNamespace Table = OdsDocument.TableNs;
     static readonly XNamespace Style = OdsDocument.StyleNs;
@@ -112,7 +114,7 @@ public static class WorkoutPrintLayout
             sheet.SetRowHeights(heights);
         }
         return SheetRenderer.PrepareReadablePrint(sheet, maxRowStretch: MaxRowStretch,
-            alreadyEnlarged: applied ? (r, c) => sheet.GetCell(r, c)?.StyleName != NoteStyleName : null);
+            alreadyEnlarged: applied ? (r, c) => sheet.GetCell(r, c)?.StyleName is not (NoteStyleName or BlockNoteStyleName) : null);
     }
 
     /// <summary>
@@ -140,6 +142,7 @@ public static class WorkoutPrintLayout
         var parts = new Dictionary<string, byte[]?>();
         if (styles != null && WritePageSetup(doc, styles, sheet.Page, pages[0].Scale)) parts["styles.xml"] = Bytes(styles);
 
+        WriteJumpSets(doc, sheet);
         bool manifestChanged = WriteLogo(doc, sheet, logo, manifest, parts);
         var stretchText = stretch.ToString("0.######", Inv);
         if (appliedStretch == null || UserDefined(meta, StretchName)?.Value != stretchText)
@@ -430,6 +433,58 @@ public static class WorkoutPrintLayout
         return EnsureManifestEntry(manifest, LogoPart, "image/png");
     }
 
+    // --- jump set -----------------------------------------------------------------------------
+
+    const string JumpSetStyleName = "grCinnatiJumpSet";
+
+    /// <summary>
+    /// Posizione, misura e forma delle parentesi dei jump set (scritte da <see cref="WorkoutPlan"/> nella cella ESERCIZIO del
+    /// primo esercizio, fino a quella dell'ultimo) sulle righe come sono adesso: le stesse della stampa dall'app.
+    /// </summary>
+    static void WriteJumpSets(OdsDocument doc, Sheet sheet)
+    {
+        var shapes = doc.TableElement.Descendants(Draw + "path").Where(OdsSheetReader.IsJumpSet).ToList();
+        if (shapes.Count == 0) return;
+
+        string Cm(double v) => (v * 2.54 / 96).ToString("0.###", Inv) + "cm";
+        // Le coordinate del percorso sono in centesimi di millimetro, come le scrive LibreOffice.
+        double Hundredths(double v) => Math.Round(v * 2540 / 96);
+        doc.EnsureCellStyle(JumpSetStyleName, new XElement(Style + "style",
+            new XAttribute(Style + "family", "graphic"),
+            new XElement(Style + "graphic-properties",
+                new XAttribute(Draw + "stroke", "solid"),
+                new XAttribute(Svg + "stroke-width", Cm(JumpSetBrace.StrokeWidth)),
+                new XAttribute(Svg + "stroke-color", "#000000"),
+                new XAttribute(Draw + "stroke-linejoin", "round"),
+                new XAttribute(Svg + "stroke-linecap", "round"),
+                new XAttribute(Draw + "fill", "none"),
+                new XAttribute(Draw + "shadow", "hidden"))));
+
+        foreach (var shape in shapes)
+        {
+            var anchor = AnchorCell(shape);
+            var end = OdsSheetReader.ParseAddress((string?)shape.Attribute(Table + "end-cell-address") ?? "");
+            if (anchor == null || end == null || end.Value.Row < anchor.Value.Row)
+            {
+                shape.Remove();
+                continue;
+            }
+            var bounds = JumpSetBrace.Bounds(sheet, new CellRange(anchor.Value.Row, anchor.Value.Col, end.Value.Row, anchor.Value.Col));
+            var endCell = sheet.CellRect(end.Value.Row, end.Value.Col);
+            double w = Hundredths(bounds.Width), h = Hundredths(bounds.Height);
+            shape.SetAttributeValue(Draw + "style-name", JumpSetStyleName);
+            shape.SetAttributeValue(Draw + "z-index", 1);
+            shape.SetAttributeValue(Svg + "x", Cm(bounds.X));
+            shape.SetAttributeValue(Svg + "y", Cm(bounds.Y));
+            shape.SetAttributeValue(Svg + "width", Cm(bounds.Width));
+            shape.SetAttributeValue(Svg + "height", Cm(bounds.Height));
+            shape.SetAttributeValue(Svg + "viewBox", $"0 0 {w.ToString(Inv)} {h.ToString(Inv)}");
+            shape.SetAttributeValue(Svg + "d", JumpSetBrace.PathData(0, 0, w, h));
+            shape.SetAttributeValue(Table + "end-x", Cm(bounds.Right - endCell.X));
+            shape.SetAttributeValue(Table + "end-y", Cm(bounds.Bottom - endCell.Y));
+        }
+    }
+
     /// <summary>Riquadro dell'immagine dalle sue coordinate svg (nel foglio).</summary>
     static System.Windows.Rect FrameBounds(Sheet sheet, XElement frame)
     {
@@ -438,9 +493,13 @@ public static class WorkoutPrintLayout
     }
 
     /// <summary>Riquadro della cella a cui è ancorata l'immagine, o null se l'immagine non è dentro una cella.</summary>
-    static System.Windows.Rect? AnchorCellBounds(Sheet sheet, XElement frame)
+    static System.Windows.Rect? AnchorCellBounds(Sheet sheet, XElement frame) =>
+        AnchorCell(frame) is { } cell ? sheet.CellRect(cell.Row, cell.Col) : null;
+
+    /// <summary>Riga e colonna della cella a cui è ancorata la forma, o null se la forma non è dentro una cella.</summary>
+    static (int Row, int Col)? AnchorCell(XElement shape)
     {
-        var cell = frame.Ancestors().FirstOrDefault(a => a.Name == Table + "table-cell" || a.Name == Table + "covered-table-cell");
+        var cell = shape.Ancestors().FirstOrDefault(a => a.Name == Table + "table-cell" || a.Name == Table + "covered-table-cell");
         var row = cell?.Parent;
         if (cell == null || row == null || row.Name != Table + "table-row") return null;
 
@@ -453,7 +512,7 @@ public static class WorkoutPrintLayout
         int c = cell.ElementsBeforeSelf()
             .Where(e => e.Name == Table + "table-cell" || e.Name == Table + "covered-table-cell")
             .Sum(e => (int?)e.Attribute(Table + "number-columns-repeated") ?? 1);
-        return sheet.CellRect(r, c);
+        return (r, c);
     }
 
     static bool EnsureManifestEntry(XDocument? manifest, string path, string mediaType)
