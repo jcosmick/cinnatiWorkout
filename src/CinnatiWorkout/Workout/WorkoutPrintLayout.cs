@@ -113,8 +113,37 @@ public static class WorkoutPrintLayout
                 heights.Add(r >= sheet.PrintArea.Row1 ? sheet.RowHeight(r) / stretch : sheet.RowHeight(r));
             sheet.SetRowHeights(heights);
         }
-        return SheetRenderer.PrepareReadablePrint(sheet, maxRowStretch: MaxRowStretch,
+        double result = SheetRenderer.PrepareReadablePrint(sheet, maxRowStretch: MaxRowStretch,
             alreadyEnlarged: applied ? (r, c) => sheet.GetCell(r, c)?.StyleName is not (NoteStyleName or BlockNoteStyleName) : null);
+        AddTitleLine(sheet);
+        return result;
+    }
+
+    /// <summary>Quanto la linea sotto il nome dell'atleta sporge dal testo, da ciascun lato.</summary>
+    static readonly double TitleLineOverhang = Units.FromCm(0.4);
+    static readonly double TitleLineThickness = Units.FromPt(1.25);
+
+    /// <summary>
+    /// Linea sotto il nome dell'atleta (la prima riga con testo in colonna A sopra le schede, es. "GIADA OTTOBRE-NOVEMBRE 2026"):
+    /// lunga quanto il testo più un po' da entrambi i lati, poco sotto le lettere. Si calcola sul testo e sulle righe come
+    /// sono stampati, così segue la lunghezza del nome.
+    /// </summary>
+    static void AddTitleLine(Sheet sheet)
+    {
+        var area = sheet.PrintArea;
+        int firstBlock = sheet.Cells
+            .Where(c => area.Contains(c.Key.Row, c.Key.Col) && c.Value.Text.TrimStart().StartsWith("SCHEDA", StringComparison.OrdinalIgnoreCase))
+            .Select(c => c.Key.Row).DefaultIfEmpty(area.Row2 + 1).Min();
+        int title = Enumerable.Range(area.Row1, Math.Max(0, firstBlock - area.Row1))
+            .FirstOrDefault(r => sheet.RowHeight(r) > 0 && (sheet.GetCell(r, area.Col1)?.Text.Trim().Length ?? 0) > 0, -1);
+        if (title < 0 || SheetRenderer.TextLine(sheet, title, area.Col1) is not { } text) return;
+
+        var cell = sheet.CellRect(sheet.MergeAt(title, area.Col1) ?? new CellRange(title, area.Col1, title, area.Col1));
+        var format = sheet.GetCell(title, area.Col1)!.Format;
+        // Sotto la linea di base, oltre le lettere che scendono (es. la virgola), senza uscire dalla riga.
+        double y = Math.Min(text.Baseline + format.FontSize * 0.25, cell.Bottom - TitleLineThickness);
+        double left = Math.Max(cell.Left, text.Left - TitleLineOverhang), right = Math.Min(cell.Right, text.Right + TitleLineOverhang);
+        sheet.Lines.Add(new SheetLine(new System.Windows.Point(left, y), new System.Windows.Point(right, y), TitleLineThickness));
     }
 
     /// <summary>
@@ -143,6 +172,7 @@ public static class WorkoutPrintLayout
         if (styles != null && WritePageSetup(doc, styles, sheet.Page, pages[0].Scale)) parts["styles.xml"] = Bytes(styles);
 
         WriteJumpSets(doc, sheet);
+        WriteLines(doc, sheet);
         bool manifestChanged = WriteLogo(doc, sheet, logo, manifest, parts);
         var stretchText = stretch.ToString("0.######", Inv);
         if (appliedStretch == null || UserDefined(meta, StretchName)?.Value != stretchText)
@@ -431,6 +461,47 @@ public static class WorkoutPrintLayout
         encoder.Save(png);
         parts[LogoPart] = png.ToArray();
         return EnsureManifestEntry(manifest, LogoPart, "image/png");
+    }
+
+    // --- linee --------------------------------------------------------------------------------
+
+    const string LineName = "CinnatiLinea";
+    const string LineStyleName = "grCinnatiLinea";
+
+    /// <summary>Le linee della stampa (vedi <see cref="AddTitleLine"/>) come forme del foglio: si tolgono e si riscrivono a ogni salvataggio.</summary>
+    static void WriteLines(OdsDocument doc, Sheet sheet)
+    {
+        var table = doc.TableElement;
+        foreach (var old in table.Descendants(Draw + "line").Where(l => (string?)l.Attribute(Draw + "name") == LineName).ToList()) old.Remove();
+        foreach (var empty in table.Elements(Table + "shapes").Where(s => !s.HasElements).ToList()) empty.Remove();
+        if (sheet.Lines.Count == 0) return;
+
+        string Cm(double v) => (v * 2.54 / 96).ToString("0.###", Inv) + "cm";
+        var shapes = table.Element(Table + "shapes");
+        if (shapes == null)
+        {
+            shapes = new XElement(Table + "shapes");
+            if (table.Element(Office + "forms") is { } forms) forms.AddAfterSelf(shapes);
+            else table.AddFirst(shapes);
+        }
+        foreach (var line in sheet.Lines)
+        {
+            doc.EnsureCellStyle(LineStyleName, new XElement(Style + "style",
+                new XAttribute(Style + "family", "graphic"),
+                new XElement(Style + "graphic-properties",
+                    new XAttribute(Draw + "stroke", "solid"),
+                    new XAttribute(Svg + "stroke-width", Cm(line.Thickness)),
+                    new XAttribute(Svg + "stroke-color", "#000000"),
+                    new XAttribute(Draw + "shadow", "hidden"))));
+            shapes.Add(new XElement(Draw + "line",
+                new XAttribute(Draw + "name", LineName),
+                new XAttribute(Draw + "style-name", LineStyleName),
+                new XAttribute(Draw + "z-index", 2),
+                new XAttribute(Svg + "x1", Cm(line.From.X)),
+                new XAttribute(Svg + "y1", Cm(line.From.Y)),
+                new XAttribute(Svg + "x2", Cm(line.To.X)),
+                new XAttribute(Svg + "y2", Cm(line.To.Y))));
+        }
     }
 
     // --- jump set -----------------------------------------------------------------------------

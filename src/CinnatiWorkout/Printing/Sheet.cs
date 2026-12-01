@@ -86,6 +86,8 @@ public readonly record struct CellRange(int Row1, int Col1, int Row2, int Col2)
 
 public sealed record SheetPicture(Rect Bounds, BitmapSource Image);
 
+public sealed record SheetLine(Point From, Point To, double Thickness);
+
 public sealed class PageSetup
 {
     /// <summary>Dimensioni del foglio di carta, già orientate (orizzontale = più largo che alto).</summary>
@@ -131,6 +133,8 @@ public sealed class Sheet
     public HashSet<int> ColumnBreaks { get; } = [];
     /// <summary>Jump set: parentesi graffe dal primo all'ultimo esercizio, nella colonna ESERCIZIO (vedi <see cref="JumpSetBrace"/>).</summary>
     public List<CellRange> JumpSets { get; } = [];
+    /// <summary>Linee da disegnare sopra le celle (es. sotto il nome dell'atleta), nelle coordinate del foglio.</summary>
+    public List<SheetLine> Lines { get; } = [];
 
     public double DefaultColumnWidth { get; set; } = 64;
     public double DefaultRowHeight { get; set; } = 20;

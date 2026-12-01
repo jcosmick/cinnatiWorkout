@@ -307,6 +307,9 @@ public static class SheetRenderer
         foreach (var jumpSet in sheet.JumpSets)
             if (jumpSet.Row2 >= range.Row1 && jumpSet.Row1 <= range.Row2 && jumpSet.Col1 >= range.Col1 && jumpSet.Col1 <= range.Col2)
                 JumpSetBrace.Draw(dc, sheet, jumpSet);
+        foreach (var line in sheet.Lines)
+            if (new Rect(line.From, line.To).IntersectsWith(region))
+                dc.DrawLine(new Pen(Brushes.Black, line.Thickness), line.From, line.To);
         foreach (var picture in sheet.Pictures)
             if (picture.Bounds.IntersectsWith(region) && picture.Bounds.Width > 0 && picture.Bounds.Height > 0)
                 dc.DrawImage(picture.Image, picture.Bounds);
@@ -451,6 +454,35 @@ public static class SheetRenderer
             dc.DrawText(text, new Point(tx, ty));
             dc.Pop();
         }
+    }
+
+    /// <summary>
+    /// Dove finisce sulla carta il testo di una cella su una riga sola (senza "a capo"), come lo disegna
+    /// <see cref="DrawTexts"/>: X da sinistra a destra delle lettere e Y della linea di base. Null se la cella è vuota.
+    /// </summary>
+    public static (double Left, double Right, double Baseline)? TextLine(Sheet sheet, int row, int col)
+    {
+        var cell = sheet.GetCell(row, col);
+        if (cell == null || cell.Text.Trim().Length == 0) return null;
+        var format = cell.Format;
+        var rect = sheet.CellRect(sheet.MergeAt(row, col) ?? new CellRange(row, col, row, col));
+        var text = BuildText(cell.Text.Trim(), format, format.FontSize);
+        var align = EffectiveAlign(cell);
+        double left = rect.Left + format.PaddingX + (align == HAlign.Right ? 0 : format.Indent);
+        double right = rect.Right - format.PaddingX - (align == HAlign.Right ? format.Indent : 0);
+        double tx = align switch
+        {
+            HAlign.Center => (left + right) / 2 - text.Width / 2,
+            HAlign.Right => right - text.Width,
+            _ => left,
+        };
+        double ty = format.VAlign switch
+        {
+            VAlign.Top => rect.Top + format.PaddingY,
+            VAlign.Center => rect.Top + (rect.Height - text.Height) / 2,
+            _ => rect.Bottom - format.PaddingY - text.Height,
+        };
+        return (tx, tx + text.Width, ty + text.Baseline);
     }
 
     /// <summary>Area in cui può sconfinare il testo: si allarga sulle celle vuote (e non unite) della stessa riga.</summary>
