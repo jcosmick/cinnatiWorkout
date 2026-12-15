@@ -213,7 +213,6 @@ public partial class WorkoutEditor : UserControl, IDocumentEditor
         }
 
         var rows = new List<(double Top, double Bottom)>();
-        string signature = "";
         int boundary = -1;
 
         void PlaceLink()
@@ -231,14 +230,9 @@ public partial class WorkoutEditor : UserControl, IDocumentEditor
             link.Visibility = Visibility.Visible;
         }
 
-        void Redraw(bool force)
+        void Redraw()
         {
-            var now = RowBounds();
-            var key = string.Join(";", now.Select((b, i) => $"{b.Top:0.#},{b.Bottom:0.#},{block.Rows[i].JumpSet}"));
-            if (!force && key == signature) return;
-            signature = key;
-            rows = now;
-
+            rows = RowBounds();
             braces.Children.Clear();
             if (rows.Count == block.Rows.Count)
                 foreach (var (first, last) in block.JumpSets())
@@ -246,8 +240,32 @@ public partial class WorkoutEditor : UserControl, IDocumentEditor
             PlaceLink();
         }
 
-        grid.LayoutUpdated += (_, _) => Redraw(false);
-        block.JumpSetsChanged += (_, _) => Dispatcher.InvokeAsync(() => Redraw(true), System.Windows.Threading.DispatcherPriority.Loaded);
+        // Si ridisegna solo quando le posizioni degli esercizi possono essere cambiate: un esercizio cambia altezza
+        // (testo che va a capo mentre si scrive, cella in modifica), la tabella cambia misura, o cambiano i jump set
+        // (ogni aggiunta, rimozione o spostamento di esercizi li rinormalizza). Più eventi di fila fanno un solo
+        // ridisegno, a layout finito. (LayoutUpdated scatterebbe a ogni passaggio di layout della finestra, a ogni tasto.)
+        bool pending = false;
+        void ScheduleRedraw()
+        {
+            if (pending) return;
+            pending = true;
+            Dispatcher.InvokeAsync(() =>
+            {
+                pending = false;
+                Redraw();
+            }, System.Windows.Threading.DispatcherPriority.Loaded);
+        }
+
+        SizeChangedEventHandler rowSizeChanged = (_, _) => ScheduleRedraw();
+        grid.LoadingRow += (_, e) =>
+        {
+            // Una riga può essere caricata più volte: il gestore si collega una volta sola.
+            e.Row.SizeChanged -= rowSizeChanged;
+            e.Row.SizeChanged += rowSizeChanged;
+        };
+        grid.SizeChanged += (_, _) => ScheduleRedraw();
+        grid.Loaded += (_, _) => ScheduleRedraw();
+        block.JumpSetsChanged += (_, _) => ScheduleRedraw();
 
         // Il confine più vicino al mouse: la metà superiore di un esercizio indica quello sopra, la metà inferiore quello sotto.
         host.MouseMove += (_, e) =>
