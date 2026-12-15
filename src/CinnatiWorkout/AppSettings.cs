@@ -50,10 +50,32 @@ public sealed class AppSettings
         }
     }
 
-    /// <summary>Il logo pronto per la stampa, o null se non impostato o illeggibile.</summary>
-    public BitmapSource? LoadLogo() => LogoPath != null && File.Exists(LogoPath) ? LoadImage(LogoPath) : null;
+    /// <summary>
+    /// Lato lungo massimo del logo in pixel: stampato al massimo 6 × 3,4 cm, 1000 px bastano anche a 300 dpi.
+    /// Un'immagine più grande (es. una foto) appesantirebbe la memoria e ogni scheda salvata, che contiene il logo.
+    /// </summary>
+    public const int LogoMaxPixels = 1000;
 
-    public static BitmapSource? LoadImage(string path)
+    string? _cachedLogoPath;
+    BitmapSource? _cachedLogo;
+
+    /// <summary>
+    /// Il logo pronto per la stampa, o null se non impostato o illeggibile. Si legge dal disco una volta sola
+    /// (finché il logo non cambia): stampe e salvataggi usano la stessa immagine già pronta.
+    /// </summary>
+    public BitmapSource? LoadLogo()
+    {
+        if (LogoPath == null || !File.Exists(LogoPath)) return null;
+        if (_cachedLogoPath != LogoPath || _cachedLogo == null)
+        {
+            _cachedLogo = LoadImage(LogoPath, LogoMaxPixels);
+            _cachedLogoPath = _cachedLogo != null ? LogoPath : null;
+        }
+        return _cachedLogo;
+    }
+
+    /// <param name="maxPixels">Se indicato, le immagini più grandi vengono ridotte (in proporzione) a questo lato lungo.</param>
+    public static BitmapSource? LoadImage(string path, int? maxPixels = null)
     {
         try
         {
@@ -62,11 +84,33 @@ public sealed class AppSettings
             image.CacheOption = BitmapCacheOption.OnLoad; // legge tutto subito e non tiene aperto il file
             image.CreateOptions = BitmapCreateOptions.IgnoreImageCache;
             image.UriSource = new Uri(path, UriKind.Absolute);
+            // Ridotta già in decodifica: in memoria non c'è mai l'immagine a piena risoluzione.
+            if (maxPixels is { } max && PixelSize(path) is var (width, height) && Math.Max(width, height) > max)
+            {
+                if (width >= height) image.DecodePixelWidth = max;
+                else image.DecodePixelHeight = max;
+            }
             image.EndInit();
             image.Freeze();
             return image;
         }
         catch (Exception ex) when (ex is IOException or NotSupportedException or UriFormatException or ArgumentException or InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Dimensioni in pixel lette dall'intestazione del file, senza decodificare l'immagine.</summary>
+    static (int Width, int Height)? PixelSize(string path)
+    {
+        try
+        {
+            using var stream = File.OpenRead(path);
+            var frame = BitmapDecoder.Create(stream, BitmapCreateOptions.DelayCreation | BitmapCreateOptions.IgnoreColorProfile,
+                BitmapCacheOption.None).Frames[0];
+            return (frame.PixelWidth, frame.PixelHeight);
+        }
+        catch (Exception ex) when (ex is IOException or NotSupportedException or ArgumentException or InvalidOperationException or FileFormatException)
         {
             return null;
         }

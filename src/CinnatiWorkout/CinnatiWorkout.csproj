@@ -12,6 +12,8 @@
     <Company>Cinnati Alessia Personal Trainer</Company>
     <Version>1.12.0</Version>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
+    <!-- Solo le traduzioni italiane di .NET/WPF: le altre 12 lingue pesano ~5 MB nell'exe e non servono. -->
+    <SatelliteResourceLanguages>it</SatelliteResourceLanguages>
   </PropertyGroup>
 
   <ItemGroup>

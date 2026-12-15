@@ -3,7 +3,7 @@
     <OutputName>CinnatiWorkout-Setup</OutputName>
     <InstallerPlatform>x64</InstallerPlatform>
     <PublishDir Condition="'$(PublishDir)' == ''">$(MSBuildThisFileDirectory)..\publish\</PublishDir>
-    <DefineConstants>PublishDir=$([MSBuild]::EnsureTrailingSlash('$(PublishDir)'))</DefineConstants>
+    <DefineConstants>PublishDir=$([MSBuild]::EnsureTrailingSlash('$(PublishDir)'));IconFile=$(MSBuildThisFileDirectory)..\src\CinnatiWorkout\Assets\app.ico</DefineConstants>
     <SuppressIces>ICE61</SuppressIces>
   </PropertyGroup>
 </Project>

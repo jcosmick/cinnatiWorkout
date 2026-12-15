@@ -455,12 +455,20 @@ public static class WorkoutPrintLayout
                 new XAttribute(XLink + "show", "embed"),
                 new XAttribute(XLink + "actuate", "onLoad"))));
 
+        parts[LogoPart] = EncodedLogos.GetValue(logo, EncodePng);
+        return EnsureManifestEntry(manifest, LogoPart, "image/png");
+    }
+
+    /// <summary>PNG già pronti per immagine: lo stesso logo non si ricodifica a ogni salvataggio.</summary>
+    static readonly System.Runtime.CompilerServices.ConditionalWeakTable<BitmapSource, byte[]> EncodedLogos = new();
+
+    static byte[] EncodePng(BitmapSource image)
+    {
         var encoder = new PngBitmapEncoder();
-        encoder.Frames.Add(BitmapFrame.Create(logo));
+        encoder.Frames.Add(BitmapFrame.Create(image));
         using var png = new MemoryStream();
         encoder.Save(png);
-        parts[LogoPart] = png.ToArray();
-        return EnsureManifestEntry(manifest, LogoPart, "image/png");
+        return png.ToArray();
     }
 
     // --- linee --------------------------------------------------------------------------------

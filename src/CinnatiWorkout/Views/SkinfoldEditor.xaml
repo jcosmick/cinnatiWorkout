@@ -62,7 +62,7 @@
             </DockPanel>
         </Border>
 
-        <TabControl>
+        <TabControl SelectionChanged="Tabs_SelectionChanged">
             <TabItem Header="Rilevazioni">
                 <Grid>
                     <Grid.ColumnDefinitions>
@@ -246,15 +246,16 @@
                 </Grid>
             </TabItem>
 
-            <TabItem Header="Riepilogo">
-                <ScrollViewer VerticalScrollBarVisibility="Auto">
-                    <Border Style="{StaticResource Card}" Padding="0" VerticalAlignment="Top" Margin="0,0,0,28">
+            <TabItem x:Name="SummaryTab" Header="Riepilogo">
+                <ScrollViewer x:Name="SummaryScroller" VerticalScrollBarVisibility="Auto">
+                    <StackPanel Margin="0,0,0,28">
+                    <Border Style="{StaticResource Card}" Padding="0" VerticalAlignment="Top">
                         <StackPanel>
                             <StackPanel Margin="20,16,20,12">
                                 <TextBlock Text="Andamento rilevazioni" Style="{StaticResource CardTitle}" />
                                 <TextBlock Text="Valori calcolati da ogni rilevazione" Style="{StaticResource Muted}" Margin="0,2,0,0" />
                             </StackPanel>
-                            <DataGrid ItemsSource="{Binding Measurements}" IsReadOnly="True">
+                            <DataGrid x:Name="TrendGrid" ItemsSource="{Binding Measurements}" IsReadOnly="True">
                                 <DataGrid.Columns>
                                     <DataGridTextColumn Header="RILEVAZIONE" Binding="{Binding DisplayName}" Width="1.4*" ElementStyle="{StaticResource CellTextStrong}" />
                                     <DataGridTextColumn Header="DATA" Binding="{Binding Date, StringFormat=dd/MM/yyyy}" Width="*" ElementStyle="{StaticResource CellText}" />
@@ -274,6 +275,28 @@
                             </DataGrid>
                         </StackPanel>
                     </Border>
+
+                    <!-- Misure per rilevazione: colonne generate in base alle rilevazioni compilate -->
+                    <Border x:Name="FoldSummaryCard" Style="{StaticResource Card}" Padding="0" VerticalAlignment="Top" Margin="0,16,0,0">
+                        <StackPanel>
+                            <DockPanel Margin="20,16,20,12">
+                                <TextBlock DockPanel.Dock="Right" Text="mm (media delle 3 misure)" Style="{StaticResource Muted}" VerticalAlignment="Center" />
+                                <TextBlock Text="Pliche" Style="{StaticResource CardTitle}" />
+                            </DockPanel>
+                            <DataGrid x:Name="FoldSummaryGrid" IsReadOnly="True" AutoGenerateColumns="False" />
+                        </StackPanel>
+                    </Border>
+                    <Border x:Name="CircSummaryCard" Style="{StaticResource Card}" Padding="0" VerticalAlignment="Top" Margin="0,16,0,0">
+                        <StackPanel>
+                            <DockPanel Margin="20,16,20,12">
+                                <TextBlock DockPanel.Dock="Right" Text="cm" Style="{StaticResource Muted}" VerticalAlignment="Center" />
+                                <TextBlock Text="Circonferenze" Style="{StaticResource CardTitle}" />
+                            </DockPanel>
+                            <DataGrid x:Name="CircSummaryGrid" IsReadOnly="True" AutoGenerateColumns="False" />
+                        </StackPanel>
+                    </Border>
+                    <TextBlock x:Name="SummaryEmptyText" Text="Nessuna rilevazione compilata." Style="{StaticResource Muted}" Margin="4,12,0,0" Visibility="Collapsed" />
+                    </StackPanel>
                 </ScrollViewer>
             </TabItem>
         </TabControl>

@@ -8,17 +8,18 @@
     <MajorUpgrade DowngradeErrorMessage="È già installata una versione più recente di [ProductName]." />
     <MediaTemplate EmbedCab="yes" />
 
-    <Icon Id="AppIcon.exe" SourceFile="$(PublishDir)CinnatiWorkout.exe" />
-    <Property Id="ARPPRODUCTICON" Value="AppIcon.exe" />
+    <!-- Icona dal file .ico, non dall'exe: la tabella Icon conterrebbe una seconda copia intera dell'exe (~75 MB). -->
+    <Icon Id="AppIcon.ico" SourceFile="$(IconFile)" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon.ico" />
 
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="Cinnati Workout">
         <Component Id="MainExecutable">
           <File Id="AppExe" Source="$(PublishDir)CinnatiWorkout.exe" KeyPath="yes">
             <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="Cinnati Workout"
-                      Advertise="yes" Icon="AppIcon.exe" WorkingDirectory="INSTALLFOLDER" />
+                      Advertise="yes" Icon="AppIcon.ico" WorkingDirectory="INSTALLFOLDER" />
             <Shortcut Id="DesktopShortcut" Directory="DesktopFolder" Name="Cinnati Workout"
-                      Advertise="yes" Icon="AppIcon.exe" WorkingDirectory="INSTALLFOLDER" />
+                      Advertise="yes" Icon="AppIcon.ico" WorkingDirectory="INSTALLFOLDER" />
           </File>
         </Component>
       </Directory>

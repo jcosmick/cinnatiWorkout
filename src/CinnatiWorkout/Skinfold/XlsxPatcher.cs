@@ -153,7 +153,13 @@ sealed class XlsxPatcher : IDisposable
     /// <summary>Numero di gruppi di forme nei disegni (le versioni 1.0/1.1 dell'app ne perdevano una parte).</summary>
     public static int CountShapeGroups(string path)
     {
-        using var zip = ZipFile.OpenRead(path);
+        using var file = File.OpenRead(path);
+        return CountShapeGroups(file);
+    }
+
+    public static int CountShapeGroups(Stream stream)
+    {
+        using var zip = new ZipArchive(stream, ZipArchiveMode.Read, leaveOpen: true);
         int count = 0;
         foreach (var entry in zip.Entries.Where(e => e.FullName.StartsWith("xl/drawings/drawing", StringComparison.OrdinalIgnoreCase)))
         {

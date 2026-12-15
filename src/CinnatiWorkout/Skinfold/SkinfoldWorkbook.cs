@@ -163,20 +163,13 @@ public sealed class SkinfoldWorkbook : Observable, IDisposable
         {
             try
             {
-                var temp = Path.Combine(Path.GetTempPath(), $"cinnati_{Guid.NewGuid():N}.xlsx");
-                try
-                {
-                    Templates.CopyTo(Layout.Template, temp);
-                    using var template = new XLWorkbook(temp);
-                    var sheet = Measurements[0].SheetName;
-                    return XlsxPatcher.CountShapeGroups(FilePath) < XlsxPatcher.CountShapeGroups(temp)
-                           && template.Worksheets.Count == _workbook.Worksheets.Count
-                           && template.Worksheet(sheet).Cell(Layout.PercentCell).FormulaA1 == _workbook.Worksheet(sheet).Cell(Layout.PercentCell).FormulaA1;
-                }
-                finally
-                {
-                    File.Delete(temp);
-                }
+                // Controllato a ogni apertura: prima il conteggio delle forme (economico, e quasi sempre basta),
+                // il modello si carica con ClosedXML solo se il file ha davvero perso delle immagini.
+                if (XlsxPatcher.CountShapeGroups(FilePath) >= TemplateShapeGroups(Layout.Template)) return false;
+                using var template = new XLWorkbook(OpenTemplate(Layout.Template));
+                var sheet = Measurements[0].SheetName;
+                return template.Worksheets.Count == _workbook.Worksheets.Count
+                       && template.Worksheet(sheet).Cell(Layout.PercentCell).FormulaA1 == _workbook.Worksheet(sheet).Cell(Layout.PercentCell).FormulaA1;
             }
             catch (Exception)
             {
@@ -242,14 +235,34 @@ public sealed class SkinfoldWorkbook : Observable, IDisposable
     }
 
     /// <summary>Apre il modello incorporato come cartella di lavoro vuota (associata a <paramref name="path"/> se indicato).</summary>
-    static SkinfoldWorkbook LoadTemplate(SkinfoldLayout layout, string? path = null)
+    static SkinfoldWorkbook LoadTemplate(SkinfoldLayout layout, string? path = null) =>
+        new(path ?? "", new XLWorkbook(OpenTemplate(layout.Template)), layout);
+
+    /// <summary>Il modello incorporato in memoria (letto dall'inizio).</summary>
+    static MemoryStream OpenTemplate(string resourceName)
     {
-        using var stream = typeof(Templates).Assembly.GetManifestResourceStream(layout.Template)
-            ?? throw new InvalidOperationException($"Modello {layout.Template} non trovato.");
+        using var stream = typeof(Templates).Assembly.GetManifestResourceStream(resourceName)
+            ?? throw new InvalidOperationException($"Modello {resourceName} non trovato.");
         var memory = new MemoryStream();
         stream.CopyTo(memory);
         memory.Position = 0;
-        return new SkinfoldWorkbook(path ?? "", new XLWorkbook(memory), layout);
+        return memory;
+    }
+
+    static readonly Dictionary<string, int> TemplateShapeCounts = [];
+
+    /// <summary>Gruppi di forme del modello incorporato: non cambia mai, si conta una volta sola.</summary>
+    static int TemplateShapeGroups(string resourceName)
+    {
+        lock (TemplateShapeCounts)
+        {
+            if (!TemplateShapeCounts.TryGetValue(resourceName, out var count))
+            {
+                using var memory = OpenTemplate(resourceName);
+                TemplateShapeCounts[resourceName] = count = XlsxPatcher.CountShapeGroups(memory);
+            }
+            return count;
+        }
     }
 
     public void Dispose() => _workbook.Dispose();

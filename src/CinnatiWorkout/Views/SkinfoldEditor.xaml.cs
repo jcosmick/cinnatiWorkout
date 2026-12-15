@@ -24,6 +24,13 @@ public partial class SkinfoldEditor : UserControl, IDocumentEditor
     {
         InitializeComponent();
         _workbook = workbook;
+        // Le tabelle del riepilogo non hanno uno scorrimento proprio: la rotellina scorre la pagina.
+        foreach (var grid in new[] { TrendGrid, FoldSummaryGrid, CircSummaryGrid })
+            grid.PreviewMouseWheel += (_, e) =>
+            {
+                e.Handled = true;
+                SummaryScroller.ScrollToVerticalOffset(SummaryScroller.VerticalOffset - e.Delta / 3.0);
+            };
         Bind();
     }
 
@@ -34,6 +41,50 @@ public partial class SkinfoldEditor : UserControl, IDocumentEditor
         MaleOption.IsChecked = !_workbook.IsFemale;
         FemaleOption.IsChecked = _workbook.IsFemale;
         RestoreBanner.Visibility = _workbook.CanRestoreLayout ? Visibility.Visible : Visibility.Collapsed;
+        if (SummaryTab.IsSelected) RefreshMeasureSummary();
+    }
+
+    void Tabs_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        // l'evento risale anche da liste e tabelle interne: interessa solo il cambio di scheda
+        if (e.OriginalSource is TabControl && SummaryTab.IsSelected) RefreshMeasureSummary();
+    }
+
+    /// <summary>Ricostruisce le tabelle pliche/circonferenze: una colonna per rilevazione compilata.</summary>
+    void RefreshMeasureSummary()
+    {
+        var summary = MeasureSummary.Build(_workbook.Measurements);
+        Fill(FoldSummaryGrid, summary.Folds, summary.Columns);
+        Fill(CircSummaryGrid, summary.Circumferences, summary.Columns);
+        var empty = summary.Columns.Count == 0;
+        FoldSummaryCard.Visibility = CircSummaryCard.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
+        SummaryEmptyText.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    void Fill(DataGrid grid, IReadOnlyList<MeasureSummaryRow> rows, IReadOnlyList<Measurement> columns)
+    {
+        grid.Columns.Clear();
+        grid.Columns.Add(new DataGridTextColumn
+        {
+            Header = "MISURA",
+            Binding = new System.Windows.Data.Binding(nameof(MeasureSummaryRow.Name)),
+            Width = new DataGridLength(1.6, DataGridLengthUnitType.Star),
+            ElementStyle = (Style)FindResource("CellTextStrong"),
+        });
+        for (var i = 0; i < columns.Count; i++)
+        {
+            var m = columns[i];
+            grid.Columns.Add(new DataGridTextColumn
+            {
+                Header = m.Date is { } d ? $"{m.DisplayName.ToUpperInvariant()}\n{d:dd/MM/yyyy}" : m.DisplayName.ToUpperInvariant(),
+                Binding = new System.Windows.Data.Binding($"Values[{i}]") { StringFormat = "N1" },
+                Width = new DataGridLength(1, DataGridLengthUnitType.Star),
+                MinWidth = 90,
+                HeaderStyle = (Style)FindResource("CenteredHeader"),
+                ElementStyle = (Style)FindResource("CellTextCenter"),
+            });
+        }
+        grid.ItemsSource = rows;
     }
 
     public void Save() => _workbook.Save();
