@@ -82,6 +82,7 @@ public partial class WorkoutEditor : UserControl, IDocumentEditor
             Width = new DataGridLength(90),
             IsReadOnly = true,
         });
+        SetupClipboard(grid, block);
         // La griglia non ha uno scorrimento proprio: la rotellina scorre la pagina.
         grid.PreviewMouseWheel += (_, e) =>
         {
@@ -363,6 +364,147 @@ public partial class WorkoutEditor : UserControl, IDocumentEditor
         panel.Children.Add(labels);
         panel.Children.Add(field);
         return panel;
+    }
+
+    // --- copia e incolla esercizi ---------------------------------------------------------------
+
+    /// <summary>
+    /// Copia e incolla di esercizi interi (una o più righe selezionate, con Ctrl/Maiusc): Ctrl+C / Ctrl+V o tasto destro.
+    /// Passano dagli appunti di Windows, quindi si incollano in un'altra scheda o in un altro file; durante la modifica di
+    /// una cella Ctrl+C / Ctrl+V restano quelli del testo.
+    /// </summary>
+    void SetupClipboard(DataGrid grid, WorkoutBlock block)
+    {
+        grid.SelectionMode = DataGridSelectionMode.Extended;
+        ExerciseRow? anchor = null;
+
+        var copy = new MenuItem { Header = "Copia esercizi", Tag = "", InputGestureText = "Ctrl+C" };
+        copy.Click += (_, _) => CopyRows(grid, block);
+        var paste = new MenuItem { Header = "Incolla sotto", Tag = "", InputGestureText = "Ctrl+V" };
+        paste.Click += (_, _) => PasteRows(grid, block);
+        var menu = new ContextMenu { Items = { copy, paste } };
+        menu.Opened += (_, _) =>
+        {
+            int n = grid.SelectedItems.Count;
+            copy.Header = n == 1 ? "Copia esercizio" : $"Copia {n} esercizi";
+            copy.IsEnabled = n > 0;
+            paste.IsEnabled = ReadClipboard() != null;
+        };
+        grid.ContextMenu = menu;
+
+        // Il tasto destro su una riga non selezionata seleziona quella (su una già selezionata tiene la selezione multipla).
+        grid.PreviewMouseRightButtonDown += (_, e) =>
+        {
+            if (RowAt(e.OriginalSource) is { IsSelected: false } row)
+            {
+                grid.CommitEdit(DataGridEditingUnit.Row, true);
+                grid.SelectedItems.Clear();
+                row.IsSelected = true;
+                anchor = row.Item as ExerciseRow;
+            }
+        };
+
+        // Un clic normale su una cella entra in modifica del testo (vedi App.BeginEditOnClick). Ctrl+clic e Maiusc+clic
+        // invece selezionano righe intere, senza modificare: Ctrl aggiunge o toglie una riga, Maiusc seleziona fino a lì.
+        // Si gestisce qui (la griglia riceve l'evento prima della cella), così la cella non entra in modifica.
+        grid.PreviewMouseLeftButtonDown += (_, e) =>
+        {
+            var modifiers = Keyboard.Modifiers;
+            if (modifiers is not (ModifierKeys.Control or ModifierKeys.Shift)) return;
+            if (RowAt(e.OriginalSource) is not { Item: ExerciseRow row } container || e.OriginalSource is DependencyObject d && IsInButton(d)) return;
+            e.Handled = true;
+            grid.CommitEdit(DataGridEditingUnit.Row, true);
+
+            if (modifiers == ModifierKeys.Shift && anchor != null && block.Rows.Contains(anchor))
+            {
+                int from = block.Rows.IndexOf(anchor), to = block.Rows.IndexOf(row);
+                grid.SelectedItems.Clear();
+                for (int i = Math.Min(from, to); i <= Math.Max(from, to); i++) grid.SelectedItems.Add(block.Rows[i]);
+            }
+            else
+            {
+                if (container.IsSelected && grid.SelectedItems.Count > 0 && modifiers == ModifierKeys.Control) grid.SelectedItems.Remove(row);
+                else grid.SelectedItems.Add(row);
+                anchor = row;
+            }
+            // Il focus sulla griglia (non su una cella), così Ctrl+C / Ctrl+V copiano gli esercizi e non il testo.
+            Keyboard.Focus(grid);
+        };
+        // Un clic normale riparte da quella riga per Maiusc+clic.
+        grid.SelectionChanged += (_, _) =>
+        {
+            if (grid.SelectedItems.Count == 1) anchor = grid.SelectedItem as ExerciseRow;
+        };
+
+        grid.PreviewKeyDown += (_, e) =>
+        {
+            // In modifica di una cella copia/incolla il testo.
+            if (e.OriginalSource is TextBox || Keyboard.Modifiers != ModifierKeys.Control) return;
+            if (e.Key == Key.C && grid.SelectedItems.Count > 0)
+            {
+                CopyRows(grid, block);
+                e.Handled = true;
+            }
+            else if (e.Key == Key.V)
+            {
+                e.Handled = PasteRows(grid, block);
+            }
+        };
+    }
+
+    static DataGridRow? RowAt(object source)
+    {
+        var node = source as DependencyObject;
+        while (node != null && node is not DataGridRow) node = node is Visual ? VisualTreeHelper.GetParent(node) : LogicalTreeHelper.GetParent(node);
+        return node as DataGridRow;
+    }
+
+    static bool IsInButton(DependencyObject node)
+    {
+        for (DependencyObject? n = node; n != null && n is not DataGridRow; n = n is Visual ? VisualTreeHelper.GetParent(n) : LogicalTreeHelper.GetParent(n))
+            if (n is Button) return true;
+        return false;
+    }
+
+    static void CopyRows(DataGrid grid, WorkoutBlock block)
+    {
+        grid.CommitEdit(DataGridEditingUnit.Row, true);
+        var rows = block.Rows.Where(grid.SelectedItems.Contains).ToList();
+        if (rows.Count == 0) return;
+        var copied = CopiedExercises.From(block, rows);
+        var data = new DataObject();
+        data.SetData(CopiedExercises.Format, copied.ToJson());
+        data.SetText(copied.ToText());
+        try { Clipboard.SetDataObject(data, copy: true); }
+        catch (System.Runtime.InteropServices.COMException) { /* appunti occupati da un'altra app: si riprova con un altro Ctrl+C */ }
+    }
+
+    /// <summary>Incolla sotto l'ultimo esercizio selezionato (in fondo se non ce n'è). false se negli appunti non c'è niente da incollare.</summary>
+    static bool PasteRows(DataGrid grid, WorkoutBlock block)
+    {
+        if (ReadClipboard() is not { Rows.Count: > 0 } copied) return false;
+        grid.CommitEdit(DataGridEditingUnit.Row, true);
+        int index = grid.SelectedItems.Count > 0 ? grid.SelectedItems.Cast<ExerciseRow>().Max(block.Rows.IndexOf) + 1 : block.Rows.Count;
+        var pasted = block.PasteRows(index, copied);
+        grid.SelectedItems.Clear();
+        foreach (var row in pasted) grid.SelectedItems.Add(row);
+        grid.UpdateLayout();
+        grid.ScrollIntoView(pasted[^1]);
+        grid.Focus();
+        return true;
+    }
+
+    static CopiedExercises? ReadClipboard()
+    {
+        try
+        {
+            if (Clipboard.GetData(CopiedExercises.Format) is string json && CopiedExercises.FromJson(json) is { } own) return own;
+            return Clipboard.ContainsText() ? CopiedExercises.FromText(Clipboard.GetText()) : null;
+        }
+        catch (System.Runtime.InteropServices.COMException)
+        {
+            return null;
+        }
     }
 
     static void AddRow(WorkoutBlock block, DataGrid grid)

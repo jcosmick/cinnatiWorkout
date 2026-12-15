@@ -7,6 +7,7 @@ namespace CinnatiWorkout.Explorer;
 public sealed class FileNode : Observable
 {
     static readonly string[] SupportedExtensions = [".ods", ".xlsx"];
+    static readonly string[] ImageExtensions = [".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".heic", ".tif", ".tiff"];
 
     bool _isExpanded, _loaded, _isDropTarget;
 
@@ -17,11 +18,22 @@ public sealed class FileNode : Observable
     public FileNode? Parent { get; }
     public ObservableCollection<FileNode> Children { get; } = [];
 
-    /// <summary>"folder", "workout" (.ods), "skinfold" (.xlsx) o "placeholder": usato dall'UI per icona e colore.</summary>
+    /// <summary>
+    /// "folder", "workout" (.ods), "skinfold" (.xlsx), "image", "file" (altri file) o "placeholder":
+    /// usato dall'UI per icona e colore.
+    /// </summary>
     public string Kind => IsPlaceholder ? "placeholder" : IsFolder ? "folder" : KindOf(FullPath);
 
-    public static string KindOf(string path) =>
-        Path.GetExtension(path).Equals(".ods", StringComparison.OrdinalIgnoreCase) ? "workout" : "skinfold";
+    /// <summary>true per i file che si aprono nell'editor dell'app (schede e pliche).</summary>
+    public bool IsEditable => !IsFolder && !IsPlaceholder && IsSupportedFile(FullPath);
+
+    public static string KindOf(string path) => Path.GetExtension(path).ToLowerInvariant() switch
+    {
+        ".ods" => "workout",
+        ".xlsx" => "skinfold",
+        var ext when ImageExtensions.Contains(ext) => "image",
+        _ => "file",
+    };
 
     /// <summary>Evidenziato come destinazione durante il trascinamento.</summary>
     public bool IsDropTarget
@@ -79,8 +91,11 @@ public sealed class FileNode : Observable
                          .OrderBy(d => d.Name, StringComparer.CurrentCultureIgnoreCase))
                 Children.Add(new FileNode(sub.FullName, true, this));
 
+            // Tutti i file, tranne nascosti/di sistema e i file temporanei di Office/LibreOffice.
             foreach (var file in dir.EnumerateFiles()
-                         .Where(f => IsSupportedFile(f.Name) && !f.Name.StartsWith("~$") && !f.Name.StartsWith(".~lock"))
+                         .Where(f => !f.Attributes.HasFlag(FileAttributes.Hidden) && !f.Attributes.HasFlag(FileAttributes.System) &&
+                                     !f.Name.StartsWith("~$") && !f.Name.StartsWith(".~lock") && !f.Name.StartsWith('.') &&
+                                     !f.Name.Equals("desktop.ini", StringComparison.OrdinalIgnoreCase))
                          .OrderBy(f => f.Name, StringComparer.CurrentCultureIgnoreCase))
                 Children.Add(new FileNode(file.FullName, false, this));
         }

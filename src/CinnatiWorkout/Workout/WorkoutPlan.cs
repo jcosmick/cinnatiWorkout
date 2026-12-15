@@ -45,7 +45,7 @@ public sealed class ExerciseRow : Observable
         internal set { if (Set(ref _jumpSet, value)) Changed?.Invoke(); }
     }
 
-    internal void Load(int index, string value) => _values[index] = value;
+    internal void Load(int index, string value) => _values[index] = value ?? "";
 }
 
 /// <summary>Un blocco "SCHEDA X:" con intestazione, righe esercizio e nota sotto la tabella.</summary>
@@ -159,6 +159,38 @@ public sealed class WorkoutBlock : Observable
         if (IsJoinedWithNext(index - 1)) row.JumpSet = Rows[index - 1].JumpSet;
         Rows.Insert(index, row);
         return row;
+    }
+
+    /// <summary>
+    /// Incolla gli esercizi copiati alla posizione indicata. Incollati dentro un jump set, ne fanno parte tutti;
+    /// altrimenti i jump set copiati restano tali tra gli esercizi incollati.
+    /// </summary>
+    public List<ExerciseRow> PasteRows(int index, CopiedExercises copied)
+    {
+        index = Math.Clamp(index, 0, Rows.Count);
+        int inside = IsJoinedWithNext(index - 1) ? Rows[index - 1].JumpSet : 0;
+        int fresh = Rows.Select(r => r.JumpSet).DefaultIfEmpty(0).Max() + 1;
+        var values = copied.ValuesFor(Headers);
+        var pasted = new List<ExerciseRow>();
+        _moving = true;
+        try
+        {
+            for (int k = 0; k < values.Count; k++)
+            {
+                var row = new ExerciseRow(Headers.Count);
+                for (int i = 0; i < Headers.Count; i++) row.Load(i, values[k][i]);
+                int source = copied.Rows[k].JumpSet;
+                row.JumpSet = inside != 0 ? inside : source != 0 ? fresh + source : 0;
+                Rows.Insert(index + k, row);
+                pasted.Add(row);
+            }
+        }
+        finally
+        {
+            _moving = false;
+        }
+        NormalizeJumpSets();
+        return pasted;
     }
 
     /// <summary>

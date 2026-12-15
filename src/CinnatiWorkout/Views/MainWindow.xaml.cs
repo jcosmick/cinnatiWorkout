@@ -67,8 +67,38 @@ public partial class MainWindow : Window
     void FolderTree_SelectedItemChanged(object sender, RoutedPropertyChangedEventArgs<object> e)
     {
         if (_suppressSelection) return;
-        if (e.NewValue is FileNode { IsFolder: false, IsPlaceholder: false } node && node.FullPath != _openPath)
+        // Immagini e altri file restano solo selezionati: si aprono con doppio clic nel programma predefinito.
+        if (e.NewValue is FileNode { IsEditable: true } node && node.FullPath != _openPath)
             OpenFile(node.FullPath);
+    }
+
+    void FolderTree_MouseDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ChangedButton != MouseButton.Left || FindAncestor<ToggleButton>(e.OriginalSource as DependencyObject) != null) return;
+        if (FindAncestor<TreeViewItem>(e.OriginalSource as DependencyObject)?.DataContext is FileNode { IsFolder: false, IsPlaceholder: false, IsEditable: false } node)
+        {
+            e.Handled = true;
+            OpenExternal(node.FullPath);
+        }
+    }
+
+    void OpenExternalNode_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: FileNode { IsFolder: false, IsPlaceholder: false } node }) OpenExternal(node.FullPath);
+    }
+
+    /// <summary>Apre il file con il programma associato in Windows (es. Foto per le immagini).</summary>
+    void OpenExternal(string path)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or IOException or InvalidOperationException)
+        {
+            MessageDialog.Show(this, $"Impossibile aprire \"{Path.GetFileName(path)}\": {ex.Message}", "Apri",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
     }
 
     void OpenFile(string path)
@@ -348,9 +378,11 @@ public partial class MainWindow : Window
             MessageDialog.Show(this, "Esiste già un file con questo nome.", "Duplica", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
-        if (!ConfirmDiscard()) return;
+        bool editable = FileNode.IsSupportedFile(path);
+        if (editable && !ConfirmDiscard()) return;
         File.Copy(source, path);
-        AfterCreate(path);
+        if (editable) AfterCreate(path);
+        else SelectCreated(path);
     }
 
     // --- rinomina ----------------------------------------------------------------------
@@ -607,9 +639,31 @@ public partial class MainWindow : Window
         e.Handled = true;
         AutoScroll(e.GetPosition(FolderTree));
         var folder = DropFolder(e.OriginalSource as DependencyObject);
+        if (ExternalFiles(e.Data) is { } files)
+        {
+            // File trascinati da Esplora risorse (o dal desktop): vengono copiati, l'originale resta dov'è.
+            bool copy = folder != null && files.All(f => CanCopyInto(f, folder.FullPath));
+            e.Effects = copy ? DragDropEffects.Copy : DragDropEffects.None;
+            SetDropTarget(copy ? folder : null);
+            return;
+        }
         bool ok = e.Data.GetData(typeof(FileNode)) is FileNode node && folder != null && CanMoveInto(node, folder);
         e.Effects = ok ? DragDropEffects.Move : DragDropEffects.None;
         SetDropTarget(ok ? folder : null);
+    }
+
+    /// <summary>Percorsi dei file trascinati da fuori dall'app, o null se il trascinamento non contiene file.</summary>
+    static string[]? ExternalFiles(IDataObject data) =>
+        data.GetDataPresent(DataFormats.FileDrop) && data.GetData(DataFormats.FileDrop) is string[] { Length: > 0 } files ? files : null;
+
+    /// <summary>Una cartella non si può copiare dentro sé stessa o in una sua sottocartella.</summary>
+    static bool CanCopyInto(string source, string folder)
+    {
+        if (!Directory.Exists(source)) return true;
+        source = source.TrimEnd(Path.DirectorySeparatorChar);
+        folder = folder.TrimEnd(Path.DirectorySeparatorChar);
+        return !string.Equals(source, folder, StringComparison.OrdinalIgnoreCase) &&
+               !folder.StartsWith(source + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
     }
 
     void FolderTree_DragLeave(object sender, DragEventArgs e)
@@ -623,6 +677,14 @@ public partial class MainWindow : Window
     {
         var folder = _dropTarget;
         SetDropTarget(null);
+        if (folder != null && ExternalFiles(e.Data) is { } files)
+        {
+            e.Handled = true;
+            e.Effects = DragDropEffects.Copy;
+            // Si copia dopo la fine del trascinamento, così Esplora risorse non resta bloccato in attesa.
+            Dispatcher.BeginInvoke(() => CopyInto(files, folder.FullPath));
+            return;
+        }
         if (e.Data.GetData(typeof(FileNode)) is not FileNode node || folder == null) return;
         e.Handled = true;
         // Lo spostamento (con eventuali messaggi) avviene dopo la fine del trascinamento.
@@ -710,6 +772,72 @@ public partial class MainWindow : Window
         }
 
         AfterRelocate(path, target, isFolder, affectsOpen, $"Spostato in \"{folderName}\"");
+    }
+
+    /// <summary>
+    /// Copia file e cartelle trascinati da fuori nella cartella indicata. Se esiste già un elemento
+    /// con lo stesso nome, la copia prende un nome libero come fa Windows: "foto (2).jpg".
+    /// </summary>
+    void CopyInto(string[] sources, string folder)
+    {
+        var folderName = Path.GetFileName(folder.TrimEnd(Path.DirectorySeparatorChar));
+        var copied = new List<string>();
+        var failed = new List<string>();
+        Mouse.OverrideCursor = Cursors.Wait;
+        try
+        {
+            foreach (var source in sources)
+            {
+                try
+                {
+                    bool isFolder = Directory.Exists(source);
+                    if (!isFolder && !File.Exists(source)) continue;
+                    var target = FreeName(folder, Path.GetFileName(source.TrimEnd(Path.DirectorySeparatorChar)), isFolder);
+                    if (isFolder) CopyFolder(source, target);
+                    else File.Copy(source, target);
+                    copied.Add(target);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    failed.Add($"{Path.GetFileName(source)}: {ex.Message}");
+                }
+            }
+        }
+        finally
+        {
+            Mouse.OverrideCursor = null;
+        }
+
+        if (copied.Count > 0)
+        {
+            SelectCreated(copied[0]);
+            ShowToast(copied.Count == 1
+                ? $"\"{Path.GetFileName(copied[0])}\" copiato in \"{folderName}\""
+                : $"{copied.Count} elementi copiati in \"{folderName}\"");
+        }
+        if (failed.Count > 0)
+            MessageDialog.Show(this, "Alcuni elementi non sono stati copiati:\n\n" + string.Join("\n", failed),
+                "Copia", MessageBoxButton.OK, MessageBoxImage.Warning);
+    }
+
+    /// <summary>Primo nome libero nella cartella: "nome.ext", poi "nome (2).ext", "nome (3).ext"…</summary>
+    static string FreeName(string folder, string name, bool isFolder)
+    {
+        var baseName = isFolder ? name : Path.GetFileNameWithoutExtension(name);
+        var ext = isFolder ? "" : Path.GetExtension(name);
+        var target = Path.Combine(folder, name);
+        for (int i = 2; File.Exists(target) || Directory.Exists(target); i++)
+            target = Path.Combine(folder, $"{baseName} ({i}){ext}");
+        return target;
+    }
+
+    static void CopyFolder(string source, string target)
+    {
+        Directory.CreateDirectory(target);
+        foreach (var file in Directory.EnumerateFiles(source))
+            File.Copy(file, Path.Combine(target, Path.GetFileName(file)));
+        foreach (var sub in Directory.EnumerateDirectories(source))
+            CopyFolder(sub, Path.Combine(target, Path.GetFileName(sub)));
     }
 
     static T? FindAncestor<T>(DependencyObject? element) where T : DependencyObject
@@ -828,6 +956,14 @@ public partial class MainWindow : Window
         var folder = RefreshFolder(Path.GetDirectoryName(path)!);
         OpenFile(path);
         var node = folder?.Children.FirstOrDefault(c => c.FullPath == path);
+        if (node != null) SelectNode(node);
+    }
+
+    /// <summary>Per file e cartelle che non si aprono nell'editor: aggiorna l'albero e li evidenzia, senza toccare il file aperto.</summary>
+    void SelectCreated(string path)
+    {
+        var folder = RefreshFolder(Path.GetDirectoryName(path)!);
+        var node = folder?.Children.FirstOrDefault(c => string.Equals(c.FullPath, path, StringComparison.OrdinalIgnoreCase));
         if (node != null) SelectNode(node);
     }
 

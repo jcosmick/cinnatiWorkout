@@ -26,6 +26,7 @@
     <SolidColorBrush x:Key="FolderBrush" Color="#F59E0B" />
     <SolidColorBrush x:Key="SkinfoldBrush" Color="#6366F1" />
     <SolidColorBrush x:Key="SkinfoldSoftBrush" Color="#EEF2FF" />
+    <SolidColorBrush x:Key="ImageBrush" Color="#DB2777" />
 
     <FontFamily x:Key="IconFont">Segoe Fluent Icons, Segoe MDL2 Assets</FontFamily>
 

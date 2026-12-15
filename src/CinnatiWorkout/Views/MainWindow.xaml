@@ -13,6 +13,22 @@
     <Window.Resources>
         <!-- Menu del tasto destro su file e cartelle dell'albero (DataContext = FileNode). -->
         <ContextMenu x:Key="NodeMenu" x:Shared="False">
+            <!-- Immagini e altri file: si aprono con il programma predefinito di Windows. -->
+            <MenuItem Header="Apri" Tag="&#xE8E5;" Click="OpenExternalNode_Click" FontWeight="SemiBold">
+                <MenuItem.Style>
+                    <Style TargetType="MenuItem" BasedOn="{StaticResource {x:Type MenuItem}}">
+                        <Setter Property="Visibility" Value="Collapsed" />
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding Kind}" Value="image">
+                                <Setter Property="Visibility" Value="Visible" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding Kind}" Value="file">
+                                <Setter Property="Visibility" Value="Visible" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </MenuItem.Style>
+            </MenuItem>
             <MenuItem Header="Rinomina" Tag="&#xE8AC;" InputGestureText="F2" Click="RenameNode_Click" />
             <MenuItem Header="Duplica" Tag="&#xE8C8;" Click="DuplicateNode_Click">
                 <MenuItem.Style>
@@ -91,7 +107,7 @@
                 <TreeView x:Name="FolderTree" SelectedItemChanged="FolderTree_SelectedItemChanged" KeyDown="FolderTree_KeyDown" Margin="8,0,4,8"
                           AllowDrop="True" PreviewMouseLeftButtonDown="FolderTree_PreviewMouseLeftButtonDown"
                           PreviewMouseMove="FolderTree_PreviewMouseMove" DragOver="FolderTree_DragOver"
-                          DragLeave="FolderTree_DragLeave" Drop="FolderTree_Drop">
+                          DragLeave="FolderTree_DragLeave" Drop="FolderTree_Drop" MouseDoubleClick="FolderTree_MouseDoubleClick">
                     <TreeView.ItemContainerStyle>
                         <Style TargetType="TreeViewItem" BasedOn="{StaticResource {x:Type TreeViewItem}}">
                             <Setter Property="ContextMenu" Value="{StaticResource NodeMenu}" />
@@ -121,6 +137,14 @@
                                 <DataTrigger Binding="{Binding Kind}" Value="skinfold">
                                     <Setter TargetName="Glyph" Property="Text" Value="&#xEB05;" />
                                     <Setter TargetName="Glyph" Property="Foreground" Value="{StaticResource SkinfoldBrush}" />
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding Kind}" Value="image">
+                                    <Setter TargetName="Glyph" Property="Text" Value="&#xEB9F;" />
+                                    <Setter TargetName="Glyph" Property="Foreground" Value="{StaticResource ImageBrush}" />
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding Kind}" Value="file">
+                                    <Setter TargetName="Glyph" Property="Text" Value="&#xE7C3;" />
+                                    <Setter TargetName="Glyph" Property="Foreground" Value="{StaticResource MutedBrush}" />
                                 </DataTrigger>
                                 <DataTrigger Binding="{Binding Kind}" Value="placeholder">
                                     <Setter TargetName="Label" Property="Foreground" Value="{StaticResource SubtleBrush}" />
